@@ -1,5 +1,12 @@
 import { randomUUID } from 'node:crypto'
-import { APIError, type CollectionConfig, type Field, type FieldAccess } from 'payload'
+import {
+  APIError,
+  type CollectionConfig,
+  type Field,
+  type FieldAccess,
+  type NumberFieldSingleValidation,
+} from 'payload'
+import { number as validateNumber } from 'payload/shared'
 import {
   canCreateSiteDocument,
   canReadSiteDocuments,
@@ -86,6 +93,26 @@ export const NetworkEndpoints: CollectionConfig = {
         { name: 'address', type: 'text', required: true, index: true, validate: validateIPAddress },
         { name: 'networkMask', type: 'text', validate: validateIPAddress },
         { name: 'gatewayAddress', type: 'text', validate: validateIPAddress },
+      ],
+    },
+    {
+      name: 'vlans',
+      label: 'VLAN IDs',
+      type: 'array',
+      maxRows: 4096,
+      fields: [
+        {
+          name: 'idNumber',
+          label: 'VLAN ID',
+          type: 'number',
+          required: true,
+          min: 0,
+          max: 4095,
+          validate: ((value, options) =>
+            value != null && !Number.isInteger(value)
+              ? 'Enter a whole VLAN ID.'
+              : validateNumber(value, options)) satisfies NumberFieldSingleValidation,
+        },
       ],
     },
     {

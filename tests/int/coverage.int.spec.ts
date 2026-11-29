@@ -88,6 +88,14 @@ import BeforeDashboard from '../../src/components/BeforeDashboard'
 import ImportInstructions from '../../src/components/ImportInstructions'
 import LogoutButton from '../../src/components/LogoutButton'
 import SiteTreeView, { buildSiteTree } from '../../src/components/SiteTreeView'
+
+class TestObjectId {
+  constructor(readonly value: string) {}
+
+  static isValid(value: string) {
+    return /^[\da-f]{24}$/i.test(value)
+  }
+}
 import { parseAssetSearch } from '../../src/search/assetLucene'
 import { whereToLucene } from '../../src/search/whereToLucene'
 
@@ -132,6 +140,7 @@ describe('site authorization', () => {
     expect(await getSiteAndDescendantIDs(['plant'], req as never)).toEqual(['plant', 'line'])
     const authorization = await getAuthorization(req as never)
     expect(authorization).toEqual({
+      canApproveChanges: false,
       canConfigureOtter: false,
       isAdmin: false,
       readableSiteIDs: ['plant', 'archive', 'line'],
@@ -143,6 +152,7 @@ describe('site authorization', () => {
 
   it('handles anonymous, missing-role, and admin access', async () => {
     expect(await getAuthorization(request() as never)).toEqual({
+      canApproveChanges: false,
       canConfigureOtter: false,
       isAdmin: false,
       readableSiteIDs: [],
@@ -282,13 +292,33 @@ describe('collection safety hooks', () => {
       }),
     ).toBe(changed)
 
-    const deleteReq = { payload: { count: vi.fn().mockResolvedValue({ totalDocs: 0 }) } }
+    const deleteReq = {
+      transactionID: 'test',
+      payload: {
+        count: vi.fn().mockResolvedValue({ totalDocs: 0 }),
+        db: {
+          connection: { base: { Types: { ObjectId: TestObjectId } } },
+          sessions: { test: {} },
+          collections: {
+            sites: {
+              collection: { updateOne: vi.fn().mockResolvedValue({ matchedCount: 1 }) },
+            },
+          },
+        },
+      },
+    }
     await expect(
-      invoke(Sites.hooks?.beforeDelete?.[0], { id: 'site-1', req: deleteReq }),
+      invoke(Sites.hooks?.beforeDelete?.[0], {
+        id: '507f1f77bcf86cd799439011',
+        req: deleteReq,
+      }),
     ).resolves.toBeUndefined()
     deleteReq.payload.count.mockResolvedValueOnce({ totalDocs: 1 })
     await expect(
-      invoke(Sites.hooks?.beforeDelete?.[0], { id: 'site-1', req: deleteReq }),
+      invoke(Sites.hooks?.beforeDelete?.[0], {
+        id: '507f1f77bcf86cd799439011',
+        req: deleteReq,
+      }),
     ).rejects.toThrow('Move or delete')
   })
 

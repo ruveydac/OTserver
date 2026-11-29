@@ -12,6 +12,7 @@ import { VULNERABILITY_PAGE_SIZE } from '@/components/AssetVulnerabilitiesView'
 import { formatDateTime, protocolLabels, statusLabels } from '@/components/labels'
 import DeviceIdentity from '@/components/DeviceIdentity'
 import { loadAssetPanel } from '@/application/assetPanel'
+import { canUseChanges } from '@/application/changeScope'
 import type { Asset, AssetObservation, AuditLog, TopologyLink } from '@/payload-types'
 import type { VulnerabilityMatch } from '@/vulnerabilities/matching'
 import { bySeverity } from '@/vulnerabilities/match'
@@ -460,6 +461,7 @@ const AssetView = async (props: DocumentViewServerProps) => {
   })
 
   const request = props.initPageResult.req
+  const showChanges = selectedTab === 'overview' && (await canUseChanges(request))
   const metadataSnapshot =
     selectedTab === 'connected' ? await activeCatalog(props.payload, request) : undefined
   const authorization = await getAuthorization(request)
@@ -746,6 +748,21 @@ const AssetView = async (props: DocumentViewServerProps) => {
             ),
           },
           { label: 'Asset owner', value: fieldValue(asset, 'assetOwner', asset.assetOwner) },
+          { label: 'Organization asset number', value: asset.assetNumber },
+          ...(showChanges
+            ? [
+                {
+                  label: 'Change management',
+                  value: (
+                    <Link
+                      href={`${adminRoute}/collections/changes?${new URLSearchParams({ 'where[assets][equals]': asset.id })}`}
+                    >
+                      View changes for this asset
+                    </Link>
+                  ),
+                },
+              ]
+            : []),
           { label: 'Physical location', value: fieldValue(asset, 'location', asset.location) },
           {
             label: 'Purdue levels',
@@ -764,6 +781,7 @@ const AssetView = async (props: DocumentViewServerProps) => {
         details={[
           { label: 'IP address', value: copyValue(asset.ipAddress) },
           { label: 'MAC address', value: copyValue(asset.macAddress) },
+          { label: 'Hostname', value: asset.hostname },
           { label: 'Network mask', value: copyValue(asset.networkMask) },
           { label: 'Gateway address', value: copyValue(asset.gatewayAddress) },
           {
@@ -781,6 +799,9 @@ const AssetView = async (props: DocumentViewServerProps) => {
             label: 'Operating system',
             value: fieldValue(asset, 'operatingSystem', asset.operatingSystem),
           },
+          { label: 'Operating system version', value: asset.operatingSystemVersion },
+          { label: 'Operating system vendor', value: asset.operatingSystemVendor },
+          { label: 'Network adapter manufacturer', value: asset.networkAdapterVendor },
           {
             label: 'OS detection confidence (%)',
             value:
@@ -812,6 +833,7 @@ const AssetView = async (props: DocumentViewServerProps) => {
             label: 'Protocols',
             value: asset.protocols?.map((protocol) => protocolLabels[protocol]).join(', '),
           },
+          { label: 'Supported protocols', value: asset.supportedProtocols },
           { label: 'Last seen', value: formatDateTime(asset.lastSeen) },
           {
             label: 'Open vulnerability findings',
@@ -820,6 +842,46 @@ const AssetView = async (props: DocumentViewServerProps) => {
           },
         ]}
         title="Operational posture"
+      />
+      <Section
+        details={[
+          { label: 'Device logging', value: asset.deviceLogging },
+          { label: 'Expected device accounts', value: asset.deviceAccounts },
+          { label: 'Backup frequency / type', value: asset.backupDetails },
+          { label: 'Known-good image reference', value: asset.baselineImage },
+          { label: 'Distributor', value: asset.distributor },
+          { label: 'Hypervisor', value: asset.hypervisor },
+          { label: 'Location within hypervisor', value: asset.hypervisorLocation },
+          { label: 'Antivirus / endpoint protection', value: asset.endpointProtection },
+          {
+            label: 'Date of manufacture',
+            value: asset.manufacturedAt ? formatDateTime(asset.manufacturedAt) : undefined,
+          },
+          { label: 'Local time zone', value: asset.localTimeZone },
+          { label: 'Network monitoring', value: asset.networkMonitoring },
+          { label: 'Primary communication method', value: asset.communicationMethod },
+          { label: 'Time source', value: asset.timeSource },
+          {
+            label: 'Inventory reviewed on',
+            value: asset.inventoryReviewedAt
+              ? formatDateTime(asset.inventoryReviewedAt)
+              : undefined,
+          },
+          { label: 'Inventory reviewer', value: asset.inventoryReviewedBy },
+          {
+            label: 'Next inventory review due',
+            value: asset.inventoryReviewDue ? formatDateTime(asset.inventoryReviewDue) : undefined,
+          },
+          { label: 'Inventory review evidence', value: asset.inventoryReviewNotes, wide: true },
+          {
+            label: 'Fields not applicable',
+            value: asset.inventoryNotApplicable
+              ?.map(({ field, reason }) => `${field}: ${reason}`)
+              .join('; '),
+            wide: true,
+          },
+        ]}
+        title="Inventory and recovery"
       />
       {definitions.docs.length ? (
         <Section

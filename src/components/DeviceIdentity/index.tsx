@@ -316,6 +316,9 @@ export default async function DeviceIdentity({
                 {endpoint.endedAt
                   ? `Ended ${formatDateTime(endpoint.endedAt)}`
                   : `${endpoint.reachability} · last seen ${formatDateTime(endpoint.lastSeen)}`}
+                {endpoint.vlans?.length
+                  ? ` · VLANs ${endpoint.vlans.map(({ idNumber }) => idNumber).join(', ')}`
+                  : null}
               </li>
             ))}
           </ul>

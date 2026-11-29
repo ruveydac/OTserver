@@ -19,6 +19,10 @@ import {
   relationshipID,
 } from '../access/authorization'
 import { enforceSiteType, siteTypeField } from './SiteTypes'
+import {
+  lockVirtualSystemReferences,
+  virtualReferenceRevision,
+} from '../application/virtualSystemReferences'
 
 export const filterSiteParents = async ({
   id,
@@ -114,6 +118,7 @@ const updateDescendantPaths: CollectionAfterChangeHook = async ({
 }
 
 const preventDeletingUsedSites: CollectionBeforeDeleteHook = async ({ id, req }) => {
+  await lockVirtualSystemReferences([{ collection: 'sites', id }], req)
   // MongoDB sessions cannot run parallel operations inside one transaction.
   const children = await req.payload.count({
     collection: 'sites',
@@ -152,17 +157,33 @@ const preventDeletingUsedSites: CollectionBeforeDeleteHook = async ({ id, req })
     req,
     where: { site: { equals: id } },
   })
+  const changes = await req.payload.count({
+    collection: 'changes',
+    overrideAccess: true,
+    req,
+    where: { site: { equals: id } },
+  })
+  if (changes.totalDocs)
+    throw new APIError('This site cannot be deleted because it has change records.', 400)
 
+  const virtualSystems = await req.payload.count({
+    collection: 'virtual-systems',
+    trash: true,
+    overrideAccess: true,
+    req,
+    where: { site: { equals: id } },
+  })
   if (
     children.totalDocs ||
     assets.totalDocs ||
+    virtualSystems.totalDocs ||
     imports.totalDocs ||
     roles.totalDocs ||
     otters.totalDocs ||
     vulnerabilityReviews.totalDocs
   ) {
     throw new APIError(
-      'Move or delete this site’s child sites, assets (including Trash), imports, Otter scanners, vulnerability reviews, and role permissions before deleting it.',
+      'Move or delete this site’s child sites, assets and virtual systems (including Trash), imports, Otter scanners, vulnerability reviews, and role permissions before deleting it.',
       400,
     )
   }
@@ -190,6 +211,7 @@ export const Sites: CollectionConfig = {
   },
   defaultSort: 'path',
   fields: [
+    { ...virtualReferenceRevision },
     {
       name: 'name',
       type: 'text',
@@ -201,6 +223,12 @@ export const Sites: CollectionConfig = {
       type: 'text',
       admin: { hidden: true },
       index: true,
+    },
+    {
+      name: 'changeReferenceRevision',
+      type: 'number',
+      admin: { hidden: true },
+      access: { create: () => false, read: () => false, update: () => false },
     },
     {
       name: 'siteIDDisplay',

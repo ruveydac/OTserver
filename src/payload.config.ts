@@ -7,12 +7,14 @@ import { buildConfig, UnauthorizedError, type Payload } from 'payload'
 import { adminOnly, getAuthorization, hideFromNonAdmins } from './access/authorization'
 import { readApplicationSettings } from './application/settings'
 import { Assets } from './collections/Assets'
+import { VirtualSystems } from './collections/VirtualSystems'
 import { AssetClasses, initializeAssetClasses } from './collections/AssetClasses'
 import { AssetImports } from './collections/AssetImports'
 import { AssetFields } from './collections/AssetFields'
 import { AssetObservations } from './collections/AssetObservations'
 import { AssetVulnerabilityReviews } from './collections/AssetVulnerabilityReviews'
 import { AuditLogs, withAudit } from './collections/AuditLogs'
+import { Changes } from './collections/Changes'
 import { Sites } from './collections/Sites'
 import { SiteTypes, initializeSiteTypes } from './collections/SiteTypes'
 import { initializeAuthorization, UserRoles } from './collections/UserRoles'
@@ -170,6 +172,10 @@ export default buildConfig({
           Component: '@/components/PurdueView',
           path: '/purdue',
         },
+        inventoryQuality: {
+          Component: '@/components/InventoryQualityView',
+          path: '/inventory-quality',
+        },
         custom: {
           Component: '@/components/TopologyView',
           path: '/topology',
@@ -197,6 +203,8 @@ export default buildConfig({
     TagGroups,
     Tags,
     Assets,
+    VirtualSystems,
+    Changes,
     NetworkEndpoints,
     ServiceBindings,
     AssetIdentifiers,

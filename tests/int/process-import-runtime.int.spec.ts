@@ -105,6 +105,7 @@ describe('processImport runtime boundaries', () => {
           source: 'arp',
         },
       ],
+      skippedAssets: 0,
       warnings: ['one warning'],
     })
 
@@ -138,6 +139,7 @@ describe('processImport runtime boundaries', () => {
     expect(result).toMatchObject({
       id: 'import-1',
       status: 'completed',
+      skippedAssets: 0,
       topologyName: undefined,
       warnings: 'one warning',
     })
@@ -169,7 +171,13 @@ describe('processImport runtime boundaries', () => {
 
   it('logs the failing import phase and can process the next import after a write error', async () => {
     mocks.parseNmap.mockReturnValue({
-      assets: [{ name: 'device', macAddress: '02:00:00:00:00:01' }],
+      assets: [
+        {
+          name: 'device',
+          macAddress: '02:00:00:00:00:01',
+          lastSeen: '2026-09-01T08:00:00.000Z',
+        },
+      ],
       links: [],
       warnings: [],
     })

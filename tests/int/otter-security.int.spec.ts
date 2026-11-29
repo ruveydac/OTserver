@@ -485,6 +485,7 @@ describe('Otter security and scheduling boundaries', () => {
     }
     const denied = await getAuthorization(req as never)
     expect(denied).toEqual({
+      canApproveChanges: false,
       canConfigureOtter: false,
       isAdmin: false,
       readableSiteIDs: [],

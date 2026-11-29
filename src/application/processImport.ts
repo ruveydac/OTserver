@@ -61,12 +61,14 @@ const processImportInContext = async ({
   let site: string | undefined
   let assetCount: number | undefined
   let linkCount: number | undefined
+  let skippedAssets = 0
   let assetsProcessed = 0
   let linksProcessed = 0
 
   try {
     const contents = data.toString('utf8')
     const topology = parsers[doc.source as ImportSource](contents)
+    skippedAssets = topology.skippedAssets ?? topology.unresolved?.length ?? 0
     const importedAt = new Date().toISOString()
     site = typeof doc.site === 'object' ? doc.site?.id : doc.site
     assetCount = topology.assets.length
@@ -131,15 +133,35 @@ const processImportInContext = async ({
 
     const assetIDs = new Map<string, string>()
     const componentIDs = new Map<string, string>()
+    const createdIDs = new Set<string>()
+    const updatedIDs = new Set<string>()
 
+    const importedAssets =
+      doc.source === 'nmap'
+        ? [...topology.assets].sort((a, b) =>
+            importObservedAt(a, importedAt).localeCompare(importObservedAt(b, importedAt)),
+          )
+        : topology.assets
     // Keep each synchronous or queued import in one bounded transaction.
-    for (const asset of topology.assets) {
+    for (const asset of importedAssets) {
       phase = 'resolve-identity'
       const { observations, ...assetData } = asset
+      if (doc.source === 'nmap' && !asset.lastSeen) {
+        skippedAssets++
+        topology.unresolved ||= []
+        topology.unresolved.push({
+          reason: 'Nmap host and scan timestamps are missing or invalid.',
+          observations,
+        })
+        topology.warnings.push(`${asset.name}: missing scan time; evidence requires review.`)
+        assetsProcessed++
+        continue
+      }
       const resolution = await resolveImportedIdentity(asset, String(site), req)
       const current = resolution.current
       const observedAt = importObservedAt(asset, importedAt)
       if (resolution.unresolved) {
+        skippedAssets++
         topology.unresolved ||= []
         topology.unresolved.push({ reason: 'Identity requires reconciliation', observations })
         assetsProcessed++
@@ -220,7 +242,10 @@ const processImportInContext = async ({
           overrideAccess: false,
           req,
         })
-        updated++
+        if (!createdIDs.has(String(current.id)) && !updatedIDs.has(String(current.id))) {
+          updatedIDs.add(String(current.id))
+          updated++
+        }
       } else if (!current) {
         const defaultProvenance: FieldProvenance = {
           assetClass: { quality: 'low', source: 'default' },
@@ -240,6 +265,7 @@ const processImportInContext = async ({
           overrideAccess: false,
           req,
         })
+        createdIDs.add(String(resolved.id))
         created++
       } else {
         resolved = current
@@ -255,6 +281,18 @@ const processImportInContext = async ({
         resolution.endpointAsset,
         req,
       )
+      if (doc.source === 'nmap') {
+        const unboundServices = (asset.services || []).filter(
+          (service) =>
+            endpoints.filter((endpoint) =>
+              endpoint.addresses?.some(({ address }) => address === service.address),
+            ).length !== 1,
+        )
+        if (unboundServices.length)
+          topology.warnings.push(
+            `${asset.name}: ${unboundServices.length} observed services were retained as evidence but could not be bound to the current endpoint.`,
+          )
+      }
       if (asset.macAddress && !resolution.blocked) assetIDs.set(asset.macAddress, assetID)
       if (asset.componentRef) componentIDs.set(asset.componentRef, assetID)
       if (!current && asset.macAddress && !asset.identity)
@@ -271,7 +309,7 @@ const processImportInContext = async ({
             fields: observation.fields,
             import: doc.id,
             interfaces: observation.interfaces,
-            observedAt: observation.observedAt,
+            observedAt: observation.observedAt || observedAt,
             ports: observation.ports,
             quality: observation.quality === 'human' ? 'high' : observation.quality,
             raw: observation.raw === undefined ? null : JSON.parse(JSON.stringify(observation.raw)),
@@ -383,9 +421,7 @@ const processImportInContext = async ({
           error: null,
           projectName: topology.projectName,
           scanMetadata: topology.scanMetadata,
-          skippedAssets:
-            topology.warnings.length +
-            (doc.source === 'otserver-otter' ? topology.unresolved?.length || 0 : 0),
+          skippedAssets,
           sourceVersion,
           status: 'completed',
           topologyName: topology.topologyName,

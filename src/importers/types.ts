@@ -23,6 +23,7 @@ export type ImportedAsset = {
   versionComponent?: string
   description?: string
   gatewayAddress?: string
+  hostname?: string
   ipAddress?: string
   lastSeen?: string
   location?: string
@@ -37,7 +38,9 @@ export type ImportedAsset = {
   model?: string
   name: string
   networkMask?: string
+  networkAdapterVendor?: string
   operatingSystem?: string
+  operatingSystemVendor?: string
   osAccuracy?: number
   firmwareVersion?: string
   hardwareVersion?: string
@@ -82,6 +85,7 @@ export type ImportResult = {
   links?: ImportedTopologyLink[]
   projectName?: string
   scanMetadata?: Record<string, unknown>
+  skippedAssets?: number
   sourceVersion?: string
   topologyName?: string
   unresolved?: unknown[]

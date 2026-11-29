@@ -108,6 +108,25 @@ Main locations:
   `20261108_120000_asset_tags` migration transfers existing criticality into manual tags and removes
   the old field; back up and run `pnpm migrate` before serving an upgraded database. Restoring a
   backup is required to recover the old field.
+- CISA inventory fields are available by default without replacing existing asset fields or custom
+  data. Administrators may map an existing custom field to an inventory equivalent for quality
+  reporting and CISA export; populated built-in fields take precedence, conflicting mapped values
+  remain unresolved, and mappings never affect identity or vulnerability matching. The dashboard
+  KPI counts recorded or justified-not-applicable high-priority fields on accessible active assets
+  and virtual systems, not undiscovered assets or verification of the entered values. Inventory
+  review dates and evidence are human-maintained and never inferred from discovery.
+- `virtual-systems` are manually maintained, site-scoped logical inventory records. They are not
+  physical assets, do not reserve physical identity or endpoint bindings, and are not automatically
+  scanned or vulnerability-matched. Preserve their audit history and protect referenced sites, tags,
+  and classes from deletion while in use, including records in Trash. Serialize new references with
+  deletion under the current transaction so concurrent writes cannot leave dangling relationships.
+- Nmap manufacturer data for MAC adapters and OS guesses belongs to separate vendor fields, not the
+  physical device manufacturer. Only explicitly open, valid TCP/UDP services are bound to their
+  reported address. Preserve each host's timestamped observations, including services that cannot
+  be bound without overwriting human endpoint data, and process repeated hosts chronologically. Use
+  the scan start when a host time is missing; retain evidence without mutating inventory when neither
+  time is usable. Cap Nmap imports at 2,000 host records and 2,000 open-service records. Existing
+  device-vendor fields are not rewritten on upgrade.
 - `assets.metadataMatch` is server-owned, site-scoped derived evidence containing the catalog
   revision, matched manufacturer UUIDs, device UUIDs with their manufacturer/group UUID references,
   status, and matched conditions. Recompute it on asset writes and reclassification, even for
@@ -156,6 +175,15 @@ The scanner-source fallback is low quality. User-entered import overrides are hu
   Role permissions include descendants; imports and scanners keep their exact-site scope.
   Catalogue reference locks protect type deletion/retirement races. Site deletion checks include
   assets in Trash.
+- Change management is off by default and gated by the administrator-only Application settings
+  switch. A change belongs to one fixed production line, work cell, or process cell using the
+  site type's ISA-95 mapping, independent of import eligibility. Optional asset links must be in
+  that site's subtree when planning work. Assignment never grants access. Approval requires
+  site write access and the Approve changes role capability, separate from requester and assignee.
+  Plan edits require fresh approval; protect transitions with revisions and immutable audit
+  history. If a plan marks an inventory update as required, closing it requires a reconciliation
+  reference; existing plans may leave inventory impact unset. Disabling the register retains its
+  records.
 - `site-types.blockImports` defaults to false; seed Continent, Country, City, Enterprise, and Site / plant with it enabled,
   preserving administrator changes on subsequent starts. It applies only to sites directly assigned
   that type, never to descendants with a different type. Enforce the current type policy through

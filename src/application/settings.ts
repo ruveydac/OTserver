@@ -32,6 +32,7 @@ export type ApplicationSettings = {
   } | null
   controllerURL?: string | null
   mcpEnabled?: boolean | null
+  changeManagementEnabled?: boolean | null
   queuedImports?: 'deployment' | 'enabled' | 'disabled' | null
 }
 
@@ -87,6 +88,9 @@ export const readApplicationSettings = async (
     overrideAccess: true,
     ...(req ? { req } : {}),
   })) as ApplicationSettings
+
+export const changeManagementEnabled = async (req: PayloadRequest) =>
+  (await readApplicationSettings(req.payload, req)).changeManagementEnabled === true
 
 export const configuredControllerURL = async (payload: Payload, req?: PayloadRequest) => {
   const saved = (await readApplicationSettings(payload, req)).controllerURL?.trim()

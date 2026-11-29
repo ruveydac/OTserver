@@ -30,6 +30,8 @@ const implicitFields = [
   'serialNumber',
   'location',
   'assetOwner',
+  'assetNumber',
+  'hostname',
 ]
 
 const fail = (message: string): never => {

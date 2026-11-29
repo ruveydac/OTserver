@@ -6,6 +6,7 @@ import {
 } from 'payload'
 
 import { adminOnly, hideFromNonAdmins } from '../access/authorization'
+import { inventoryCustomMappings } from '../domain/inventoryQuality'
 import { queueAssetTagReapply } from '../tags/assign'
 
 export type AssetFieldDefinition = {
@@ -113,6 +114,16 @@ export const AssetFields: CollectionConfig = {
     {
       name: 'description',
       type: 'textarea',
+    },
+    {
+      name: 'inventoryEquivalent',
+      label: 'Inventory field equivalent',
+      type: 'select',
+      options: [...inventoryCustomMappings],
+      admin: {
+        description:
+          'Use this existing custom field in inventory quality and CISA exports when the corresponding built-in field is empty. This does not change identity, discovery, or vulnerability matching.',
+      },
     },
   ],
   hooks: { beforeChange: [keepTypeStable], afterDelete: [reapplyTagRules] },

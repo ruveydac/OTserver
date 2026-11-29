@@ -10,6 +10,10 @@ import {
 import { isDeepStrictEqual } from 'node:util'
 
 import { adminOnly, hideFromNonAdmins } from '../access/authorization'
+import {
+  lockVirtualSystemReferences,
+  virtualReferenceRevision,
+} from '../application/virtualSystemReferences'
 import { queueAssetTagReapply } from '../tags/assign'
 import { validateTagRules } from '../tags/rules'
 
@@ -125,9 +129,11 @@ const tagGroupInUse: CollectionBeforeDeleteHook = async ({ id, req }) => {
 }
 
 const tagInUse: CollectionBeforeDeleteHook = async ({ id, req }) => {
+  await lockVirtualSystemReferences([{ collection: 'tags', id }], req)
   for (const field of ['manualTags', 'automaticTags', 'tags']) {
     const assets = await req.payload.count({
       collection: 'assets',
+      trash: true,
       overrideAccess: true,
       req,
       where: { [field]: { equals: id } },
@@ -135,6 +141,15 @@ const tagInUse: CollectionBeforeDeleteHook = async ({ id, req }) => {
     if (assets.totalDocs)
       throw new APIError('Remove this tag from affected assets before deleting it.', 400)
   }
+  const virtualSystems = await req.payload.count({
+    collection: 'virtual-systems',
+    trash: true,
+    overrideAccess: true,
+    req,
+    where: { manualTags: { equals: id } },
+  })
+  if (virtualSystems.totalDocs)
+    throw new APIError('Remove this tag from affected virtual systems before deleting it.', 400)
 }
 
 const validateTag: CollectionBeforeValidateHook = async ({ data, originalDoc, req }) => {
@@ -224,6 +239,7 @@ export const Tags: CollectionConfig = {
     useAsTitle: 'name',
   },
   fields: [
+    { ...virtualReferenceRevision },
     { name: 'name', type: 'text', required: true, unique: true, maxLength: 63 },
     { name: 'description', type: 'textarea' },
     {

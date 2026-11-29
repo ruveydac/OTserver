@@ -23,7 +23,7 @@ const AssetListInteractions = () => {
   const luceneFilter = whereToLucene(query?.where)
   const hasGraphicalFilters = Boolean(query?.where && Object.keys(query.where).length)
 
-  const downloadCSV = async () => {
+  const downloadCSV = async (inventory = false) => {
     setExporting(true)
     setExportError('')
     try {
@@ -33,12 +33,14 @@ const AssetListInteractions = () => {
         selectAll === 'allAvailable' && !hasGraphicalFilters && query?.search
           ? `?search=${encodeURIComponent(query.search)}`
           : getQueryParams()
-      const response = await fetch(`${api}/assets/export-csv${params}`)
+      const response = await fetch(
+        `${api}/assets/${inventory ? 'export-inventory-csv' : 'export-csv'}${params}`,
+      )
       if (!response.ok) throw new Error('Export failed')
       const url = URL.createObjectURL(await response.blob())
       try {
         const link = document.createElement('a')
-        link.download = 'assets.csv'
+        link.download = inventory ? 'inventory-cisa.csv' : 'assets.csv'
         link.href = url
         link.click()
       } finally {
@@ -105,6 +107,14 @@ const AssetListInteractions = () => {
               disabled={exporting}
             >
               {exporting ? 'Exporting…' : 'Export diagnostic CSV'}
+            </Button>
+            <Button
+              buttonStyle="none"
+              className="list-selection__button asset-export-csv"
+              onClick={() => void downloadCSV(true)}
+              disabled={exporting}
+            >
+              Export CISA inventory CSV
             </Button>
           </>,
           actionsTarget,

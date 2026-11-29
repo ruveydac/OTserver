@@ -25,6 +25,8 @@ import { vulnerabilityReviewAction } from '../vulnerabilities/reviews'
 import { matchAssetMetadata } from '../metadata/runtime'
 import { assignAssetTagsBeforeChange } from '../tags/assign'
 import { bulkManualAssetTags } from '../tags/actions'
+import { inventoryFields } from './inventoryFields'
+import { exportInventoryCSV } from './InventoryExport'
 
 import { userSuppliedAssetFields } from '../domain/assetFields'
 export { userSuppliedAssetFields } from '../domain/assetFields'
@@ -105,6 +107,7 @@ export const Assets: CollectionConfig = {
       method: 'get',
       path: '/export-csv',
     },
+    { handler: exportInventoryCSV, method: 'get', path: '/export-inventory-csv' },
   ],
   fields: [
     {
@@ -485,6 +488,7 @@ export const Assets: CollectionConfig = {
       name: 'notes',
       type: 'textarea',
     },
+    ...inventoryFields,
   ],
   hooks: {
     beforeValidate: [assignDefaultAssetClass],

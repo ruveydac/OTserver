@@ -74,6 +74,8 @@ export interface Config {
     'tag-groups': TagGroup;
     tags: Tag;
     assets: Asset;
+    'virtual-systems': VirtualSystem;
+    changes: Change;
     'network-endpoints': NetworkEndpoint;
     'service-bindings': ServiceBinding;
     'asset-identifiers': AssetIdentifier;
@@ -114,6 +116,8 @@ export interface Config {
     'tag-groups': TagGroupsSelect<false> | TagGroupsSelect<true>;
     tags: TagsSelect<false> | TagsSelect<true>;
     assets: AssetsSelect<false> | AssetsSelect<true>;
+    'virtual-systems': VirtualSystemsSelect<false> | VirtualSystemsSelect<true>;
+    changes: ChangesSelect<false> | ChangesSelect<true>;
     'network-endpoints': NetworkEndpointsSelect<false> | NetworkEndpointsSelect<true>;
     'service-bindings': ServiceBindingsSelect<false> | ServiceBindingsSelect<true>;
     'asset-identifiers': AssetIdentifiersSelect<false> | AssetIdentifiersSelect<true>;
@@ -261,8 +265,10 @@ export interface SiteType {
  */
 export interface Site {
   id: string;
+  virtualSystemReferenceRevision?: number | null;
   name: string;
   path?: string | null;
+  changeReferenceRevision?: number | null;
   type: string | SiteType;
   /**
    * Optional parent site; nesting can be as deep as needed.
@@ -280,6 +286,7 @@ export interface Site {
  */
 export interface AssetClass {
   id: string;
+  virtualSystemReferenceRevision?: number | null;
   name: string;
   description?: string | null;
   /**
@@ -385,6 +392,46 @@ export interface AssetField {
    */
   type: 'text' | 'textarea' | 'number' | 'checkbox' | 'date';
   description?: string | null;
+  /**
+   * Use this existing custom field in inventory quality and CISA exports when the corresponding built-in field is empty. This does not change identity, discovery, or vulnerability matching.
+   */
+  inventoryEquivalent?:
+    | (
+        | 'protocols'
+        | 'criticality'
+        | 'assetNumber'
+        | 'assetClass'
+        | 'hostname'
+        | 'ipAddress'
+        | 'deviceLogging'
+        | 'macAddress'
+        | 'vendor'
+        | 'model'
+        | 'operatingSystem'
+        | 'location'
+        | 'services'
+        | 'deviceAccounts'
+        | 'backupDetails'
+        | 'baselineImage'
+        | 'assetOwner'
+        | 'distributor'
+        | 'firmwareVersion'
+        | 'softwareVersion'
+        | 'operatingSystemVersion'
+        | 'vlans'
+        | 'endpointProtection'
+        | 'manufacturedAt'
+        | 'hypervisor'
+        | 'localTimeZone'
+        | 'hypervisorLocation'
+        | 'networkMonitoring'
+        | 'description'
+        | 'notes'
+        | 'communicationMethod'
+        | 'serialNumber'
+        | 'timeSource'
+      )
+    | null;
   updatedAt: string;
   createdAt: string;
 }
@@ -410,6 +457,7 @@ export interface TagGroup {
  */
 export interface Tag {
   id: string;
+  virtualSystemReferenceRevision?: number | null;
   name: string;
   description?: string | null;
   group?: (string | null) | TagGroup;
@@ -584,9 +632,273 @@ export interface Asset {
   sourceVersion?: string | null;
   lastImportedAt?: string | null;
   notes?: string | null;
+  assetNumber?: string | null;
+  hostname?: string | null;
+  /**
+   * Document supported protocols and their source. Support does not mean they are enabled.
+   */
+  supportedProtocols?: string | null;
+  /**
+   * How device logs are collected and their destination or register reference.
+   */
+  deviceLogging?: string | null;
+  /**
+   * Record account roles or the account register reference. Do not enter credentials.
+   */
+  deviceAccounts?: string | null;
+  backupDetails?: string | null;
+  baselineImage?: string | null;
+  distributor?: string | null;
+  operatingSystemVersion?: string | null;
+  /**
+   * Hypervisor type or host reference, when applicable.
+   */
+  hypervisor?: string | null;
+  hypervisorLocation?: string | null;
+  endpointProtection?: string | null;
+  manufacturedAt?: string | null;
+  localTimeZone?: string | null;
+  networkMonitoring?: string | null;
+  communicationMethod?: string | null;
+  timeSource?: string | null;
+  inventoryReviewedAt?: string | null;
+  inventoryReviewedBy?: string | null;
+  inventoryReviewDue?: string | null;
+  /**
+   * Record the walkdown, drawing, work order, or other verification reference.
+   */
+  inventoryReviewNotes?: string | null;
+  /**
+   * Reported adapter manufacturer, not necessarily the device manufacturer.
+   */
+  networkAdapterVendor?: string | null;
+  operatingSystemVendor?: string | null;
+  /**
+   * Explain why a high-priority field does not apply to this asset.
+   */
+  inventoryNotApplicable?:
+    | {
+        field:
+          | 'protocols'
+          | 'criticality'
+          | 'assetNumber'
+          | 'assetClass'
+          | 'hostname'
+          | 'ipAddress'
+          | 'deviceLogging'
+          | 'macAddress'
+          | 'vendor'
+          | 'model'
+          | 'operatingSystem'
+          | 'location'
+          | 'services'
+          | 'deviceAccounts';
+        reason: string;
+        id?: string | null;
+      }[]
+    | null;
   updatedAt: string;
   createdAt: string;
   deletedAt?: string | null;
+}
+/**
+ * Manually documented virtual systems. They do not participate in physical hardware identity or discovery.
+ *
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "virtual-systems".
+ */
+export interface VirtualSystem {
+  id: string;
+  name: string;
+  site: string | Site;
+  assetClass?: (string | null) | AssetClass;
+  assetOwner?: string | null;
+  location?: string | null;
+  manualTags?: (string | Tag)[] | null;
+  description?: string | null;
+  notes?: string | null;
+  lifecycle?: ('active' | 'retired') | null;
+  ipAddress?: string | null;
+  macAddress?: string | null;
+  vendor?: string | null;
+  model?: string | null;
+  serialNumber?: string | null;
+  operatingSystem?: string | null;
+  firmwareVersion?: string | null;
+  softwareVersion?: string | null;
+  protocols?:
+    | (
+        | 'bacnet'
+        | 'beckhoff-ads'
+        | 'cdp'
+        | 'dnp3'
+        | 'ethernet-ip'
+        | 'http'
+        | 'https'
+        | 'iec61850'
+        | 'modbus-tcp'
+        | 'netbios'
+        | 'niagara-fox'
+        | 'omron-fins'
+        | 'profinet'
+        | 'opc-ua'
+        | 's7'
+        | 'other'
+      )[]
+    | null;
+  services?:
+    | {
+        transport: 'tcp' | 'udp' | 'ethernet';
+        port?: number | null;
+        protocol: string;
+        address?: string | null;
+        id?: string | null;
+      }[]
+    | null;
+  vlans?:
+    | {
+        interface: string;
+        idNumber: number;
+        id?: string | null;
+      }[]
+    | null;
+  customFields?:
+    | {
+        [k: string]: unknown;
+      }
+    | unknown[]
+    | string
+    | number
+    | boolean
+    | null;
+  assetNumber?: string | null;
+  hostname?: string | null;
+  /**
+   * Document supported protocols and their source. Support does not mean they are enabled.
+   */
+  supportedProtocols?: string | null;
+  /**
+   * How device logs are collected and their destination or register reference.
+   */
+  deviceLogging?: string | null;
+  /**
+   * Record account roles or the account register reference. Do not enter credentials.
+   */
+  deviceAccounts?: string | null;
+  backupDetails?: string | null;
+  baselineImage?: string | null;
+  distributor?: string | null;
+  operatingSystemVersion?: string | null;
+  /**
+   * Hypervisor type or host reference, when applicable.
+   */
+  hypervisor?: string | null;
+  hypervisorLocation?: string | null;
+  endpointProtection?: string | null;
+  manufacturedAt?: string | null;
+  localTimeZone?: string | null;
+  networkMonitoring?: string | null;
+  communicationMethod?: string | null;
+  timeSource?: string | null;
+  inventoryReviewedAt?: string | null;
+  inventoryReviewedBy?: string | null;
+  inventoryReviewDue?: string | null;
+  /**
+   * Record the walkdown, drawing, work order, or other verification reference.
+   */
+  inventoryReviewNotes?: string | null;
+  /**
+   * Reported adapter manufacturer, not necessarily the device manufacturer.
+   */
+  networkAdapterVendor?: string | null;
+  operatingSystemVendor?: string | null;
+  /**
+   * Explain why a high-priority field does not apply to this asset.
+   */
+  inventoryNotApplicable?:
+    | {
+        field:
+          | 'protocols'
+          | 'criticality'
+          | 'assetNumber'
+          | 'assetClass'
+          | 'hostname'
+          | 'ipAddress'
+          | 'deviceLogging'
+          | 'macAddress'
+          | 'vendor'
+          | 'model'
+          | 'operatingSystem'
+          | 'location'
+          | 'services'
+          | 'deviceAccounts';
+        reason: string;
+        id?: string | null;
+      }[]
+    | null;
+  updatedAt: string;
+  createdAt: string;
+  deletedAt?: string | null;
+}
+/**
+ * Plan, approve, and record work on production lines and cells.
+ *
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "changes".
+ */
+export interface Change {
+  id: string;
+  title: string;
+  reason: string;
+  /**
+   * This site sets the scope for the life of the record.
+   */
+  site: string | Site;
+  assets?: (string | Asset)[] | null;
+  assignee?: string | null;
+  /**
+   * Select the next stage and save. Changing a submitted or scheduled plan returns it to Draft.
+   */
+  status: 'draft' | 'review' | 'scheduled' | 'in-progress' | 'closed' | 'cancelled';
+  /**
+   * Required when returning a submitted change to Draft.
+   */
+  returnReason?: string | null;
+  cancellationReason?: string | null;
+  plannedStart?: string | null;
+  plannedEnd?: string | null;
+  expectedDowntimeMinutes?: number | null;
+  impact?: string | null;
+  /**
+   * Record whether this work changes the inventory. Existing plans may leave this unset.
+   */
+  inventoryImpact?: ('none' | 'update-required') | null;
+  risk?: ('low' | 'medium' | 'high') | null;
+  riskReason?: string | null;
+  implementationPlan?: string | null;
+  recoveryPlan?: string | null;
+  verificationPlan?: string | null;
+  outcome?: ('successful' | 'rolled-back' | 'failed') | null;
+  actualDowntimeMinutes?: number | null;
+  verificationResult?: string | null;
+  /**
+   * Required on closeout when an inventory update was planned.
+   */
+  inventoryUpdateEvidence?: string | null;
+  changeNumber?: string | null;
+  requestedByName?: string | null;
+  assigneeName?: string | null;
+  revision?: number | null;
+  requestedBy?: string | null;
+  approvedBy?: string | null;
+  approvedRevision?: number | null;
+  approvedAt?: string | null;
+  startedBy?: string | null;
+  startedAt?: string | null;
+  closedBy?: string | null;
+  closedAt?: string | null;
+  updatedAt: string;
+  createdAt: string;
 }
 /**
  * This interface was referenced by `Config`'s JSON-Schema
@@ -605,6 +917,12 @@ export interface NetworkEndpoint {
         address: string;
         networkMask?: string | null;
         gatewayAddress?: string | null;
+        id?: string | null;
+      }[]
+    | null;
+  vlans?:
+    | {
+        idNumber: number;
         id?: string | null;
       }[]
     | null;
@@ -1134,6 +1452,10 @@ export interface UserRole {
    * Manage Otter scanners, configuration, and schedules within permitted sites.
    */
   otterConfig?: boolean | null;
+  /**
+   * Approve production changes at sites where this role has write access.
+   */
+  approveChanges?: boolean | null;
   /**
    * Each permission applies to the selected site and all descendants.
    */
@@ -1707,6 +2029,10 @@ export interface PayloadLockedDocument {
         value: string | Asset;
       } | null)
     | ({
+        relationTo: 'virtual-systems';
+        value: string | VirtualSystem;
+      } | null)
+    | ({
         relationTo: 'network-endpoints';
         value: string | NetworkEndpoint;
       } | null)
@@ -1836,8 +2162,10 @@ export interface SiteTypesSelect<T extends boolean = true> {
  * via the `definition` "sites_select".
  */
 export interface SitesSelect<T extends boolean = true> {
+  virtualSystemReferenceRevision?: T;
   name?: T;
   path?: T;
+  changeReferenceRevision?: T;
   type?: T;
   parent?: T;
   description?: T;
@@ -1849,6 +2177,7 @@ export interface SitesSelect<T extends boolean = true> {
  * via the `definition` "asset-classes_select".
  */
 export interface AssetClassesSelect<T extends boolean = true> {
+  virtualSystemReferenceRevision?: T;
   name?: T;
   description?: T;
   assignmentEnabled?: T;
@@ -1893,6 +2222,7 @@ export interface TagGroupsSelect<T extends boolean = true> {
  * via the `definition` "tags_select".
  */
 export interface TagsSelect<T extends boolean = true> {
+  virtualSystemReferenceRevision?: T;
   name?: T;
   description?: T;
   group?: T;
@@ -1982,9 +2312,155 @@ export interface AssetsSelect<T extends boolean = true> {
   sourceVersion?: T;
   lastImportedAt?: T;
   notes?: T;
+  assetNumber?: T;
+  hostname?: T;
+  supportedProtocols?: T;
+  deviceLogging?: T;
+  deviceAccounts?: T;
+  backupDetails?: T;
+  baselineImage?: T;
+  distributor?: T;
+  operatingSystemVersion?: T;
+  hypervisor?: T;
+  hypervisorLocation?: T;
+  endpointProtection?: T;
+  manufacturedAt?: T;
+  localTimeZone?: T;
+  networkMonitoring?: T;
+  communicationMethod?: T;
+  timeSource?: T;
+  inventoryReviewedAt?: T;
+  inventoryReviewedBy?: T;
+  inventoryReviewDue?: T;
+  inventoryReviewNotes?: T;
+  networkAdapterVendor?: T;
+  operatingSystemVendor?: T;
+  inventoryNotApplicable?:
+    | T
+    | {
+        field?: T;
+        reason?: T;
+        id?: T;
+      };
   updatedAt?: T;
   createdAt?: T;
   deletedAt?: T;
+}
+/**
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "virtual-systems_select".
+ */
+export interface VirtualSystemsSelect<T extends boolean = true> {
+  name?: T;
+  site?: T;
+  assetClass?: T;
+  assetOwner?: T;
+  location?: T;
+  manualTags?: T;
+  description?: T;
+  notes?: T;
+  lifecycle?: T;
+  ipAddress?: T;
+  macAddress?: T;
+  vendor?: T;
+  model?: T;
+  serialNumber?: T;
+  operatingSystem?: T;
+  firmwareVersion?: T;
+  softwareVersion?: T;
+  protocols?: T;
+  services?:
+    | T
+    | {
+        transport?: T;
+        port?: T;
+        protocol?: T;
+        address?: T;
+        id?: T;
+      };
+  vlans?:
+    | T
+    | {
+        interface?: T;
+        idNumber?: T;
+        id?: T;
+      };
+  customFields?: T;
+  assetNumber?: T;
+  hostname?: T;
+  supportedProtocols?: T;
+  deviceLogging?: T;
+  deviceAccounts?: T;
+  backupDetails?: T;
+  baselineImage?: T;
+  distributor?: T;
+  operatingSystemVersion?: T;
+  hypervisor?: T;
+  hypervisorLocation?: T;
+  endpointProtection?: T;
+  manufacturedAt?: T;
+  localTimeZone?: T;
+  networkMonitoring?: T;
+  communicationMethod?: T;
+  timeSource?: T;
+  inventoryReviewedAt?: T;
+  inventoryReviewedBy?: T;
+  inventoryReviewDue?: T;
+  inventoryReviewNotes?: T;
+  networkAdapterVendor?: T;
+  operatingSystemVendor?: T;
+  inventoryNotApplicable?:
+    | T
+    | {
+        field?: T;
+        reason?: T;
+        id?: T;
+      };
+  updatedAt?: T;
+  createdAt?: T;
+  deletedAt?: T;
+}
+/**
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "changes_select".
+ */
+export interface ChangesSelect<T extends boolean = true> {
+  title?: T;
+  reason?: T;
+  site?: T;
+  assets?: T;
+  assignee?: T;
+  status?: T;
+  returnReason?: T;
+  cancellationReason?: T;
+  plannedStart?: T;
+  plannedEnd?: T;
+  expectedDowntimeMinutes?: T;
+  impact?: T;
+  inventoryImpact?: T;
+  risk?: T;
+  riskReason?: T;
+  implementationPlan?: T;
+  recoveryPlan?: T;
+  verificationPlan?: T;
+  outcome?: T;
+  actualDowntimeMinutes?: T;
+  verificationResult?: T;
+  inventoryUpdateEvidence?: T;
+  changeNumber?: T;
+  requestedByName?: T;
+  assigneeName?: T;
+  revision?: T;
+  requestedBy?: T;
+  approvedBy?: T;
+  approvedRevision?: T;
+  approvedAt?: T;
+  startedBy?: T;
+  startedAt?: T;
+  closedBy?: T;
+  closedAt?: T;
+  updatedAt?: T;
+  createdAt?: T;
 }
 /**
  * This interface was referenced by `Config`'s JSON-Schema
@@ -2003,6 +2479,12 @@ export interface NetworkEndpointsSelect<T extends boolean = true> {
         address?: T;
         networkMask?: T;
         gatewayAddress?: T;
+        id?: T;
+      };
+  vlans?:
+    | T
+    | {
+        idNumber?: T;
         id?: T;
       };
   firstSeen?: T;
@@ -2330,6 +2812,7 @@ export interface UserRolesSelect<T extends boolean = true> {
   name?: T;
   isAdmin?: T;
   otterConfig?: T;
+  approveChanges?: T;
   permissions?:
     | T
     | {
@@ -2548,6 +3031,7 @@ export interface AssetFieldsSelect<T extends boolean = true> {
   label?: T;
   type?: T;
   description?: T;
+  inventoryEquivalent?: T;
   updatedAt?: T;
   createdAt?: T;
 }
@@ -2674,6 +3158,10 @@ export interface PayloadMigrationsSelect<T extends boolean = true> {
 export interface ApplicationSetting {
   id: string;
   /**
+   * Disabling hides the Changes register and preserves its records and history.
+   */
+  changeManagementEnabled?: boolean | null;
+  /**
    * Allow MCP clients with administrator-issued keys to read permitted assets and sites. Issue keys under Settings > MCP keys.
    */
   mcpEnabled?: boolean | null;
@@ -2752,6 +3240,7 @@ export interface ApplicationSetting {
  * via the `definition` "application-settings_select".
  */
 export interface ApplicationSettingsSelect<T extends boolean = true> {
+  changeManagementEnabled?: T;
   mcpEnabled?: T;
   vulnerabilityFeeds?:
     | T

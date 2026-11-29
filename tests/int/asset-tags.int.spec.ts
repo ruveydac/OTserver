@@ -25,6 +25,28 @@ import { siteTypeID } from '../siteType'
 
 let payload: Payload
 
+class TestObjectId {
+  constructor(readonly value: string) {}
+
+  static isValid(value: string) {
+    return /^[\da-f]{24}$/i.test(value)
+  }
+}
+
+const deleteRequest = (count: unknown) => ({
+  transactionID: 'test',
+  payload: {
+    count,
+    db: {
+      connection: { base: { Types: { ObjectId: TestObjectId } } },
+      sessions: { test: {} },
+      collections: {
+        tags: { collection: { updateOne: vi.fn().mockResolvedValue({ matchedCount: 1 }) } },
+      },
+    },
+  },
+})
+
 beforeAll(async () => {
   payload = await getPayload({ config })
 })
@@ -114,7 +136,10 @@ describe('asset tags', () => {
         totalDocs: field in where ? 1 : 0,
       }))
       await expect(
-        deleteTag?.({ id: 'tag', req: { payload: { count } } } as never),
+        deleteTag?.({
+          id: '507f1f77bcf86cd799439011',
+          req: deleteRequest(count),
+        } as never),
       ).rejects.toThrow('Remove this tag from affected assets before deleting it.')
       expect(count).toHaveBeenCalledTimes(
         ['manualTags', 'automaticTags', 'tags'].indexOf(field) + 1,
@@ -122,8 +147,8 @@ describe('asset tags', () => {
     }
     await expect(
       deleteTag?.({
-        id: 'unused-tag',
-        req: { payload: { count: vi.fn(async () => ({ totalDocs: 0 })) } },
+        id: '507f1f77bcf86cd799439012',
+        req: deleteRequest(vi.fn(async () => ({ totalDocs: 0 }))),
       } as never),
     ).resolves.toBeUndefined()
 

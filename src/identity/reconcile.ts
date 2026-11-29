@@ -426,6 +426,7 @@ export const bindImportedIdentity = async (
     )
     if (matching.length !== 1) continue
     const endpoint = matching[0]
+    if (endpoint.lastSeen && endpoint.lastSeen > observedAt) continue
     const bindingKey = scopedKey(
       'service',
       endpoint.id,
