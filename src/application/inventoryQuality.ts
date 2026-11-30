@@ -25,7 +25,9 @@ export type InventoryQualityRow = {
   equivalents: Record<string, string>
   kind: 'physical' | 'virtual'
   observedVlans: string[]
-  services: Pick<ServiceBinding, 'address' | 'transport' | 'port' | 'protocol'>[]
+  services: (Pick<ServiceBinding, 'address' | 'transport' | 'port' | 'protocol'> & {
+    id?: string | null
+  })[]
   siteName?: string
   statuses: Record<(typeof inventoryPriorityFields)[number]['value'], InventoryFieldStatus>
 }

@@ -27,6 +27,8 @@ import { assignAssetTagsBeforeChange } from '../tags/assign'
 import { bulkManualAssetTags } from '../tags/actions'
 import { inventoryFields } from './inventoryFields'
 import { exportInventoryCSV } from './InventoryExport'
+import { confirmAssetClass } from './confirmAssetClass'
+import { saveInventoryReview } from './saveInventoryReview'
 
 import { userSuppliedAssetFields } from '../domain/assetFields'
 export { userSuppliedAssetFields } from '../domain/assetFields'
@@ -44,6 +46,18 @@ const recordHumanChanges: CollectionBeforeChangeHook = ({ context, data, origina
     return data
 
   const tracked = trackHumanAssetChanges(data, originalDoc)
+  if (context.assetClassConfirmation || req.context.assetClassConfirmation) {
+    const provenance =
+      originalDoc?.fieldProvenance &&
+      typeof originalDoc.fieldProvenance === 'object' &&
+      !Array.isArray(originalDoc.fieldProvenance)
+        ? { ...(originalDoc.fieldProvenance as Record<string, unknown>) }
+        : {}
+    tracked.fieldProvenance = {
+      ...provenance,
+      assetClass: { quality: 'human', source: 'human' },
+    }
+  }
   const ruleAssignment = context.assetClassRuleAssignment || req.context.assetClassRuleAssignment
   const defaultAssignment =
     context.assetClassDefaultAssignment || req.context.assetClassDefaultAssignment
@@ -98,6 +112,8 @@ export const Assets: CollectionConfig = {
   },
   defaultSort: 'name',
   endpoints: [
+    { handler: confirmAssetClass, method: 'post', path: '/:id/confirm-class' },
+    { handler: saveInventoryReview('assets'), method: 'post', path: '/:id/inventory-review' },
     { handler: identityAction, method: 'post', path: '/:id/identity' },
     { handler: vulnerabilityReviewAction, method: 'post', path: '/:id/vulnerability-review' },
     { handler: bulkManualAssetTags, method: 'post', path: '/bulk-tags' },

@@ -313,7 +313,7 @@ export const Changes: CollectionConfig = {
     delete: () => false,
   },
   admin: {
-    group: 'OT inventory',
+    group: 'Service management',
     useAsTitle: 'title',
     description: 'Plan, approve, and record work on production lines and cells.',
     defaultColumns: ['changeNumber', 'title', 'site', 'status', 'assigneeName', 'plannedStart'],

@@ -11,6 +11,7 @@ import { normalizeMAC, validateIPAddress, validateMACAddress } from '../domain/n
 import { Assets } from './Assets'
 import { inventoryFields } from './inventoryFields'
 import { sanitizeCustomFieldValues } from './AssetFields'
+import { saveInventoryReview } from './saveInventoryReview'
 import { enforceVirtualSystemReferences } from '../application/virtualSystemReferences'
 
 const protocols = Assets.fields.find(
@@ -19,6 +20,13 @@ const protocols = Assets.fields.find(
 
 export const VirtualSystems: CollectionConfig = {
   slug: 'virtual-systems',
+  endpoints: [
+    {
+      handler: saveInventoryReview('virtual-systems'),
+      method: 'post',
+      path: '/:id/inventory-review',
+    },
+  ],
   labels: { singular: 'Virtual system', plural: 'Virtual systems' },
   trash: true,
   access: {
@@ -28,7 +36,7 @@ export const VirtualSystems: CollectionConfig = {
     delete: canWriteSiteDocuments,
   },
   admin: {
-    group: 'OT inventory',
+    group: 'Device identity',
     useAsTitle: 'name',
     defaultColumns: ['name', 'site', 'assetClass', 'hostname', 'lifecycle'],
     description:

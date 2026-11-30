@@ -153,7 +153,11 @@ export default buildConfig({
   ],
   admin: {
     components: {
-      afterNavLinks: ['@/components/TopologyNavLink', '@/components/ApiDocsNavLink'],
+      afterNavLinks: [
+        '@/components/TopologyNavLink',
+        '@/components/LifecycleReviewNavLink',
+        '@/components/ApiDocsNavLink',
+      ],
       beforeDashboard: ['@/components/BeforeDashboard'],
       header: ['@/components/AssetSearchHeader'],
       graphics: {
@@ -175,6 +179,10 @@ export default buildConfig({
         inventoryQuality: {
           Component: '@/components/InventoryQualityView',
           path: '/inventory-quality',
+        },
+        lifecycleReview: {
+          Component: '@/components/LifecycleReviewView',
+          path: '/lifecycle-review',
         },
         custom: {
           Component: '@/components/TopologyView',
