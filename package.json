@@ -28,10 +28,10 @@
     "test:int": "pnpm run test:safety && bash tests/run-vitest.sh"
   },
   "dependencies": {
-    "@payloadcms/db-mongodb": "3.90.1",
-    "@payloadcms/next": "3.90.1",
-    "@payloadcms/plugin-mcp": "3.90.1",
-    "@payloadcms/ui": "3.90.1",
+    "@payloadcms/db-mongodb": "3.94.2",
+    "@payloadcms/next": "3.94.2",
+    "@payloadcms/plugin-mcp": "3.94.2",
+    "@payloadcms/ui": "3.94.2",
     "@seshuk/payload-plugin-openapi": "0.2.3",
     "@xyflow/react": "^12.12.1",
     "croner": "10.0.1",
@@ -39,7 +39,7 @@
     "graphql": "^16.15.0",
     "lucene-query-parser": "^1.2.0",
     "next": "^16.4.6",
-    "payload": "3.90.1",
+    "payload": "3.94.2",
     "react": "19.2.6",
     "react-dom": "19.2.6",
     "saxes": "6.0.0",
