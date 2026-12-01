@@ -170,7 +170,7 @@ jobs:
       group: publish-stable-image
       queue: max
     steps:
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v8
         with:
           artifact-ids: ${{ needs.image.outputs.artifact }}
           merge-multiple: true
