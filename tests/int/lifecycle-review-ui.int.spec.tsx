@@ -15,7 +15,10 @@ vi.mock('next/link', () => ({
   ),
 }))
 
-vi.mock('@payloadcms/ui', () => ({
+vi.mock('@payloadcms/ui', async () => ({
+  ReactSelect: (
+    await import('../../node_modules/@payloadcms/ui/dist/elements/ReactSelect/index.js')
+  ).ReactSelect,
   Banner: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   NavGroup: ({ children, label }: { children: ReactNode; label: string }) => (
     <nav aria-label={label}>{children}</nav>
@@ -91,22 +94,6 @@ vi.mock('@payloadcms/ui', () => ({
       <input readOnly={readOnly} value={value} onChange={onChange} />
     </label>
   ),
-  TextareaInput: ({
-    label,
-    value,
-    onChange,
-    readOnly,
-  }: {
-    label: string
-    value?: string
-    onChange?: React.ChangeEventHandler<HTMLTextAreaElement>
-    readOnly?: boolean
-  }) => (
-    <label>
-      {label}
-      <textarea readOnly={readOnly} value={value} onChange={onChange} />
-    </label>
-  ),
 }))
 
 let root: Root
@@ -130,7 +117,7 @@ const row = {
 const render = async (
   canEdit = true,
   current: typeof row = row,
-  classes: { value: string; label: string }[] = [],
+  classes: { value: string; label: string; isOther?: boolean }[] = [],
   criticalityTags = [
     { value: 'critical-1', label: 'Critical' },
     { value: 'critical-2', label: 'Important' },
@@ -145,6 +132,9 @@ const render = async (
         admin="/admin"
         api="/api"
         canEdit={canEdit}
+        canCreateRules={true}
+        accountOptions={[{ value: 'Operator', label: 'Operator' }]}
+        reviewer="Test reviewer"
         classes={classes}
         criticalityTags={criticalityTags}
         current={current as never}
@@ -164,11 +154,45 @@ const render = async (
 }
 
 beforeEach(() => {
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  )
   ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
   container = document.createElement('div')
   document.body.append(container)
   root = createRoot(container)
 })
+
+const typeSuggestion = async (name: string, value: string, commit = false) => {
+  const input = container.querySelector<HTMLInputElement>(`#review-${name}`)!
+  await act(async () => input.focus())
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value)
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  if (commit)
+    await act(async () =>
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })),
+    )
+}
+
+const chooseSuggestion = async (name: string, label: string) => {
+  const input = container.querySelector<HTMLInputElement>(`#review-${name}`)!
+  await act(async () => {
+    input.focus()
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+  })
+  const option = [...container.querySelectorAll<HTMLElement>('[role="option"]')].find(
+    (option) => option.textContent === label,
+  )
+  expect(option, `${label} offered by ${name}`).toBeDefined()
+  await act(async () => option!.click())
+}
 
 afterEach(async () => {
   await act(async () => root.unmount())
@@ -178,6 +202,309 @@ afterEach(async () => {
 })
 
 describe('lifecycle review form', () => {
+  it('prefills review details and offers site-scoped accounts and field suggestions', async () => {
+    await render(
+      true,
+      {
+        ...row,
+        asset: {
+          ...row.asset,
+          firmwareVersion: '1.0',
+          inventoryReviewedAt: '2025-01-01T00:00:00.000Z',
+          inventoryReviewedBy: 'Previous reviewer',
+        } as never,
+      },
+      [],
+      [],
+      [{ value: 'Modbus', label: 'Modbus' }],
+    )
+    expect(container.textContent).toContain('Asset number / tag')
+    expect(container.querySelector<HTMLInputElement>('#review-inventoryReviewedBy')?.value).toBe(
+      'Test reviewer',
+    )
+    expect(container.querySelector<HTMLInputElement>('#review-inventoryReviewedAt')?.value).toBe(
+      new Date().toLocaleDateString('en-CA'),
+    )
+    expect(container.querySelector('[role="listbox"]')).toBeNull()
+    await chooseSuggestion('deviceAccounts', 'Operator')
+    await chooseSuggestion('operatingSystem', 'Proprietary firmware')
+    await chooseSuggestion('supportedProtocols', 'Modbus')
+    await chooseSuggestion('deviceLogging', 'Central/SIEM')
+    await chooseSuggestion('inventoryReviewNotes', 'Walkdown')
+    expect(container.textContent).not.toContain('Recommend')
+    expect(container.textContent).not.toContain('Add communication protocol')
+  })
+
+  it('asks before adding a class rule and saves the class without one when declined', async () => {
+    const confirm = vi.fn(() => false)
+    vi.stubGlobal('confirm', confirm)
+    const fetch = vi.fn(async () => ({ ok: false, json: async () => ({ message: 'Save failed' }) }))
+    vi.stubGlobal('fetch', fetch)
+    await render(
+      true,
+      {
+        ...row,
+        asset: { ...row.asset, assetClass: 'other', vendor: 'Acme', model: 'Pump' } as never,
+      },
+      [
+        { value: 'other', label: 'Other', isOther: true },
+        { value: 'pump', label: 'Pump' },
+      ],
+    )
+    const classSelect = [...container.querySelectorAll('select')].find((select) =>
+      select.parentElement?.textContent?.includes('Asset role / type'),
+    )!
+    await act(async () => {
+      classSelect.value = 'pump'
+      classSelect.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    await act(async () =>
+      [...container.querySelectorAll('button')]
+        .find((button) => button.textContent === 'Save changes')!
+        .click(),
+    )
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('manufacturer "Acme"'))
+    const body = JSON.parse((fetch.mock.calls[0] as unknown as [string, { body: string }])[1].body)
+    expect(body.changes.assetClass).toBe('pump')
+    expect(body.createRule).toBeUndefined()
+  })
+
+  it('includes an explicitly accepted class rule in the review save', async () => {
+    vi.stubGlobal(
+      'confirm',
+      vi.fn(() => true),
+    )
+    const fetch = vi.fn(async () => ({ ok: false, json: async () => ({ message: 'Save failed' }) }))
+    vi.stubGlobal('fetch', fetch)
+    await render(
+      true,
+      {
+        ...row,
+        asset: { ...row.asset, assetClass: 'other', vendor: 'Acme', model: 'Pump' } as never,
+      },
+      [
+        { value: 'other', label: 'Other', isOther: true },
+        { value: 'pump', label: 'Pump' },
+      ],
+    )
+    const select = [...container.querySelectorAll('select')].find((item) =>
+      item.parentElement?.textContent?.includes('Asset role / type'),
+    )!
+    await act(async () => {
+      select.value = 'pump'
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    await act(async () =>
+      [...container.querySelectorAll('button')]
+        .find((button) => button.textContent === 'Save changes')!
+        .click(),
+    )
+    expect(
+      JSON.parse((fetch.mock.calls[0] as unknown as [string, { body: string }])[1].body).createRule,
+    ).toBe(true)
+  })
+
+  it('adds a new protocol to the supported-protocol suggestions', async () => {
+    await render(true, row, [], [], [{ value: 'Modbus', label: 'Modbus' }])
+    await typeSuggestion('supportedProtocols', 'PROFINET', true)
+    await act(async () =>
+      container
+        .querySelector('#review-supportedProtocols')!
+        .closest('.field-type')!
+        .querySelector('.clear-indicator')!
+        .dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })),
+    )
+    await chooseSuggestion('supportedProtocols', 'PROFINET')
+    await chooseSuggestion('supportedProtocols', 'Modbus')
+    expect(
+      container.querySelector('#review-supportedProtocols')!.closest('.field-type')?.textContent,
+    ).toContain('PROFINET')
+    await chooseSuggestion('deviceLogging', 'Central/SIEM')
+    expect(
+      container
+        .querySelector('#review-deviceLogging')!
+        .closest('.field-type')!
+        .querySelector('.react-select--single-value')?.textContent,
+    ).toBe('Central/SIEM')
+    await chooseSuggestion('inventoryReviewNotes', 'Drawing')
+    expect(
+      container.querySelector('#review-inventoryReviewNotes')!.closest('.field-type')?.textContent,
+    ).toContain('Drawing')
+  })
+
+  it('ignores incomplete and duplicate protocol entries', async () => {
+    await render(true, row, [], [], [{ value: 'Modbus', label: 'Modbus' }])
+    const input = container.querySelector<HTMLInputElement>('#review-supportedProtocols')!
+    await typeSuggestion('supportedProtocols', 'ignored')
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    })
+    expect(container.querySelector('[role="listbox"]')).toBeNull()
+    for (const value of [' ', 'Modbus', 'modbus', 'PROFINET', 'PROFINET']) {
+      await typeSuggestion('supportedProtocols', value, true)
+    }
+    await act(async () =>
+      input
+        .closest('.field-type')!
+        .querySelector('.clear-indicator')!
+        .dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })),
+    )
+    await act(async () =>
+      container.querySelector<HTMLInputElement>('#review-supportedProtocols')!.focus(),
+    )
+    const labels = [...container.querySelectorAll('[role="option"]')].map(
+      (item) => item.textContent,
+    )
+    expect(labels.filter((value) => value === 'PROFINET')).toHaveLength(1)
+    expect(labels.filter((value) => value === 'Modbus')).toHaveLength(1)
+  })
+
+  it('keeps prefilled review dates out of an ordinary unchanged save', async () => {
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    await render()
+    await act(async () =>
+      container
+        .querySelector('form')!
+        .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })),
+    )
+    expect(container.textContent).toContain('No changes to save.')
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('shows useful feedback for structured and unexpected save failures', async () => {
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: false,
+        json: async () => ({ errors: [{ message: 'Check this field.' }] }),
+      })
+      .mockResolvedValueOnce({ ok: false, json: async () => ({}) })
+      .mockRejectedValueOnce('Connection lost')
+    vi.stubGlobal('fetch', fetch)
+    await render()
+    await typeSuggestion('deviceLogging', 'Local')
+    for (const feedback of [
+      'Check this field.',
+      'Could not save this record.',
+      'Could not save this record.',
+    ]) {
+      await act(async () =>
+        [...container.querySelectorAll('button')]
+          .find((button) => button.textContent === 'Save changes')!
+          .click(),
+      )
+      expect(container.textContent).toContain(feedback)
+    }
+    expect(fetch).toHaveBeenCalledTimes(3)
+  })
+
+  it('records account choices and a supported protocol without replacing prior evidence', async () => {
+    const fetch = vi.fn(async () => ({ ok: false, json: async () => ({ message: 'Save failed' }) }))
+    vi.stubGlobal('fetch', fetch)
+    await render(
+      true,
+      {
+        ...row,
+        asset: {
+          ...row.asset,
+          supportedProtocols: 'Existing evidence',
+          deviceAccounts: 'Observer',
+        } as never,
+      },
+      [],
+      [],
+      [{ value: 'Modbus', label: 'Modbus' }],
+    )
+    await chooseSuggestion('deviceAccounts', 'Operator')
+    await chooseSuggestion('supportedProtocols', 'Modbus')
+    await act(async () =>
+      [...container.querySelectorAll('button')]
+        .find((button) => button.textContent === 'Save changes')!
+        .click(),
+    )
+    const body = JSON.parse((fetch.mock.calls[0] as unknown as [string, { body: string }])[1].body)
+    expect(body.changes).toMatchObject({
+      deviceAccounts: 'Observer\nOperator',
+      supportedProtocols: 'Existing evidence\nModbus',
+    })
+    expect(body.changes).not.toHaveProperty('inventoryReviewedAt')
+  })
+
+  it('shows an empty checklist when every priority field is recorded', async () => {
+    await render(true, {
+      ...row,
+      asset: { ...row.asset, inventoryNotApplicable: [] } as never,
+      statuses: { criticality: 'recorded', deviceLogging: 'recorded' },
+    })
+    expect(container.textContent).toContain('Nothing to resolve.')
+  })
+
+  it('can close an open exception editor', async () => {
+    await render(true, {
+      ...row,
+      asset: {
+        ...row.asset,
+        inventoryNotApplicable: [{ field: 'deviceLogging', reason: 'Policy' }],
+      } as never,
+      statuses: { criticality: 'recorded', deviceLogging: 'recorded' },
+    })
+    const toggle = [...container.querySelectorAll('button')].find((button) =>
+      button.textContent?.includes('Edit not-applicable reason'),
+    )!
+    await act(async () => toggle.click())
+    expect(container.textContent).toContain('reason not applicable')
+    await act(async () => toggle.click())
+    expect(container.textContent).not.toContain('reason not applicable')
+  })
+
+  it.each([
+    { previous: 'existing', target: 'pump', vendor: 'Acme', model: 'Pump' },
+    { previous: 'other', target: 'pump', vendor: '', model: 'Pump' },
+    { previous: 'other', target: 'pump', vendor: 'Acme', model: '' },
+    { previous: '', target: 'other', vendor: 'Acme', model: 'Pump' },
+  ])(
+    'does not propose a class rule without a qualifying change (%o)',
+    async ({ previous, target, vendor, model }) => {
+      const confirm = vi.fn(() => false)
+      vi.stubGlobal('confirm', confirm)
+      const fetch = vi.fn(async () => ({
+        ok: false,
+        json: async () => ({ message: 'Save failed' }),
+      }))
+      vi.stubGlobal('fetch', fetch)
+      await render(
+        true,
+        {
+          ...row,
+          asset: { ...row.asset, assetClass: previous, vendor, model } as never,
+        },
+        [
+          { value: 'other', label: 'Other', isOther: true },
+          { value: 'existing', label: 'Existing' },
+          { value: 'pump', label: 'Pump' },
+        ],
+      )
+      const select = [...container.querySelectorAll('select')].find((item) =>
+        item.parentElement?.textContent?.includes('Asset role / type'),
+      )!
+      await act(async () => {
+        select.value = target
+        select.dispatchEvent(new Event('change', { bubbles: true }))
+      })
+      await act(async () =>
+        [...container.querySelectorAll('button')]
+          .find((button) => button.textContent === 'Save changes')!
+          .click(),
+      )
+      expect(confirm).not.toHaveBeenCalled()
+      expect(
+        JSON.parse((fetch.mock.calls[0] as unknown as [string, { body: string }])[1].body)
+          .createRule,
+      ).toBeUndefined()
+    },
+  )
+
   it('keeps unrelated tags and exception IDs when changing a criticality tag', async () => {
     const fetch = vi.fn(async () => ({ ok: false, json: async () => ({ message: 'Save failed' }) }))
     vi.stubGlobal('fetch', fetch)
@@ -208,9 +535,122 @@ describe('lifecycle review form', () => {
   })
 
   it('does not show write actions to a site reader', async () => {
-    await render(false)
+    await render(false, {
+      ...row,
+      asset: { ...row.asset, operatingSystem: 'Linux', deviceLogging: 'Central/SIEM' } as never,
+    })
     expect(container.textContent).toContain('cannot edit records')
     expect(container.textContent).not.toContain('Save changes')
+    for (const input of container.querySelectorAll<HTMLInputElement>('[role="combobox"]')) {
+      expect(input.disabled).toBe(true)
+    }
+    for (const [name, value] of [
+      ['operatingSystem', 'Linux'],
+      ['deviceLogging', 'Central/SIEM'],
+    ]) {
+      const displayed = container
+        .querySelector(`#review-${name}`)!
+        .closest('.field-type')!
+        .querySelector('.react-select--single-value')!
+      expect(displayed.textContent).toBe(value)
+      expect(window.getComputedStyle(displayed).visibility).not.toBe('hidden')
+    }
+  })
+
+  it('selects the highlighted suggestion with Enter and lets Tab leave without adding a fragment', async () => {
+    const fetch = vi.fn(async () => ({ ok: false, json: async () => ({ message: 'Save failed' }) }))
+    vi.stubGlobal('fetch', fetch)
+    await render()
+    await typeSuggestion('deviceAccounts', 'Ope')
+    const input = container.querySelector<HTMLInputElement>('#review-deviceAccounts')!
+    await act(async () =>
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true })),
+    )
+    expect(container.querySelector('.rs__option--is-focused')?.textContent).toBe('Operator')
+    await act(async () =>
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })),
+    )
+    await typeSuggestion('deviceAccounts', 'incomplete')
+    const tab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    await act(async () => input.dispatchEvent(tab))
+    expect(tab.defaultPrevented).toBe(false)
+    await act(async () =>
+      container.querySelector<HTMLInputElement>('#review-inventoryReviewedBy')!.focus(),
+    )
+    await act(async () =>
+      [...container.querySelectorAll('button')]
+        .find((button) => button.textContent === 'Save changes')!
+        .click(),
+    )
+    expect(
+      JSON.parse((fetch.mock.calls[0] as unknown as [string, { body: string }])[1].body).changes
+        .deviceAccounts,
+    ).toBe('Operator')
+  })
+
+  it('keeps free text on blur and supports keyboard clearing in suggestion fields', async () => {
+    const fetch = vi.fn(async () => ({ ok: false, json: async () => ({ message: 'Save failed' }) }))
+    vi.stubGlobal('fetch', fetch)
+    await render()
+    await typeSuggestion('operatingSystem', 'Vendor OS 4.2')
+    await typeSuggestion('deviceLogging', 'Local log, copied weekly')
+    await typeSuggestion('deviceAccounts', 'Maintenance team', true)
+    const logging = container.querySelector<HTMLInputElement>('#review-deviceLogging')!
+    await act(async () => logging.focus())
+    await act(async () => {
+      logging.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    })
+    expect(logging.getAttribute('aria-expanded')).toBe('false')
+    await act(async () => logging.blur())
+    expect(
+      logging.closest('.field-type')!.querySelector('.react-select--single-value')?.textContent,
+    ).toBe('Local log, copied weekly')
+    const os = container.querySelector('#review-operatingSystem')!.closest('.field-type')!
+    await act(async () =>
+      os
+        .querySelector('.clear-indicator')!
+        .dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })),
+    )
+    expect(container.querySelector<HTMLInputElement>('#review-operatingSystem')?.value).toBe('')
+    await act(async () =>
+      [...container.querySelectorAll('button')]
+        .find((button) => button.textContent === 'Save changes')!
+        .click(),
+    )
+    expect(
+      JSON.parse((fetch.mock.calls[0] as unknown as [string, { body: string }])[1].body).changes,
+    ).toEqual({
+      deviceLogging: 'Local log, copied weekly',
+      deviceAccounts: 'Maintenance team',
+    })
+  })
+
+  it('keeps a populated single field empty after deleting its text and blurring', async () => {
+    const fetch = vi.fn(async () => ({ ok: false, json: async () => ({ message: 'Save failed' }) }))
+    vi.stubGlobal('fetch', fetch)
+    await render(true, { ...row, asset: { ...row.asset, deviceLogging: 'Local' } as never })
+    await typeSuggestion('deviceLogging', '')
+    const input = container.querySelector<HTMLInputElement>('#review-deviceLogging')!
+    await act(async () => input.blur())
+    expect(input.closest('.field-type')!.querySelector('.react-select--single-value')).toBeNull()
+    expect(input.value).toBe('')
+    await act(async () =>
+      [...container.querySelectorAll('button')]
+        .find((button) => button.textContent === 'Save changes')!
+        .click(),
+    )
+    expect(
+      JSON.parse((fetch.mock.calls[0] as unknown as [string, { body: string }])[1].body).changes
+        .deviceLogging,
+    ).toBe('')
+    await act(async () => root.render(null))
+    await render(true, { ...row, asset: { ...row.asset, deviceLogging: '' } as never })
+    expect(
+      container
+        .querySelector('#review-deviceLogging')!
+        .closest('.field-type')!
+        .querySelector('.react-select--single-value'),
+    ).toBeNull()
   })
 
   it('stops when the record changed since opening it', async () => {
@@ -220,16 +660,7 @@ describe('lifecycle review form', () => {
     }))
     vi.stubGlobal('fetch', fetch)
     await render()
-    const logging = [...container.querySelectorAll('textarea')].find((item) =>
-      item.parentElement?.textContent?.includes('Device logging'),
-    )!
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(
-        logging,
-        'Local syslog',
-      )
-      logging.dispatchEvent(new Event('input', { bubbles: true }))
-    })
+    await typeSuggestion('deviceLogging', 'Local syslog')
     await act(async () =>
       [...container.querySelectorAll('button')]
         .find((item) => item.textContent === 'Save changes')!
@@ -365,6 +796,49 @@ describe('lifecycle review form', () => {
     )
   })
 
+  it('edits one of multiple virtual services without changing the other', async () => {
+    const fetch = vi.fn(async () => ({ ok: false, json: async () => ({ message: 'Save failed' }) }))
+    vi.stubGlobal('fetch', fetch)
+    await render(true, {
+      ...row,
+      kind: 'virtual',
+      asset: {
+        ...row.asset,
+        services: [
+          { id: 'first', transport: 'tcp', port: 443, protocol: 'HTTPS' },
+          { id: 'second', transport: 'tcp', port: 502, protocol: 'Modbus' },
+        ],
+      } as never,
+    })
+    const first = container.querySelectorAll('.lifecycle-review__service')[0]
+    const change = async (element: HTMLInputElement | HTMLSelectElement, value: string) => {
+      await act(async () => {
+        const prototype =
+          element instanceof HTMLSelectElement
+            ? HTMLSelectElement.prototype
+            : HTMLInputElement.prototype
+        Object.getOwnPropertyDescriptor(prototype, 'value')!.set!.call(element, value)
+        element.dispatchEvent(
+          new Event(element instanceof HTMLSelectElement ? 'change' : 'input', { bubbles: true }),
+        )
+      })
+    }
+    await change(first.querySelector('select')!, 'udp')
+    await change(first.querySelector('input[type="number"]')!, '53')
+    await change(first.querySelector('input[required]')!, 'DNS')
+    await change(first.querySelectorAll('input')[2], '192.0.2.10')
+    await act(async () =>
+      [...container.querySelectorAll('button')]
+        .find((button) => button.textContent === 'Save changes')!
+        .click(),
+    )
+    const body = JSON.parse((fetch.mock.calls[0] as unknown as [string, { body: string }])[1].body)
+    expect(body.changes.services).toEqual([
+      { id: 'first', transport: 'udp', port: 53, protocol: 'DNS', address: '192.0.2.10' },
+      { id: 'second', transport: 'tcp', port: 502, protocol: 'Modbus' },
+    ])
+  })
+
   it('shows endpoint evidence, mapped conflicts, and preserves unsaved changes on navigation', async () => {
     await render(true, {
       ...row,
@@ -388,16 +862,7 @@ describe('lifecycle review form', () => {
     ).not.toBeNull()
     expect(container.textContent).toContain('Mapped custom values disagree')
     expect(container.textContent).toContain('Mapped hostname')
-    const logging = [...container.querySelectorAll('textarea')].find((item) =>
-      item.parentElement?.textContent?.includes('Device logging'),
-    )!
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(
-        logging,
-        'Local log',
-      )
-      logging.dispatchEvent(new Event('input', { bubbles: true }))
-    })
+    await typeSuggestion('deviceLogging', 'Local log')
     const confirm = vi.fn(() => false)
     vi.stubGlobal('confirm', confirm)
     const link = [...container.querySelectorAll('a')].find(
@@ -717,16 +1182,7 @@ describe('lifecycle review form', () => {
         input.dispatchEvent(new Event('input', { bubbles: true }))
       })
     }
-    const evidence = [...container.querySelectorAll('textarea')].find((item) =>
-      item.parentElement?.textContent?.includes('Inventory review evidence'),
-    )!
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(
-        evidence,
-        'Walkdown register',
-      )
-      evidence.dispatchEvent(new Event('input', { bubbles: true }))
-    })
+    await typeSuggestion('inventoryReviewNotes', 'Walkdown register', true)
     await act(async () =>
       [...container.querySelectorAll('button')]
         .find((item) => item.textContent === 'Save review and next')!
@@ -781,10 +1237,14 @@ describe('lifecycle review form', () => {
         body: JSON.stringify({
           updatedAt: row.asset.updatedAt,
           changes: {
-            inventoryReviewedAt: '2026-11-29',
-            inventoryReviewedBy: 'Site engineer',
+            inventoryReviewedAt: container.querySelector<HTMLInputElement>(
+              '#review-inventoryReviewedAt',
+            )!.value,
+            inventoryReviewedBy: 'Test reviewer',
             inventoryReviewNotes: 'Walkdown register',
-            inventoryReviewDue: '2027-11-29',
+            inventoryReviewDue: container.querySelector<HTMLInputElement>(
+              '#review-inventoryReviewDue',
+            )!.value,
           },
         }),
       }),
@@ -827,16 +1287,7 @@ describe('lifecycle review form', () => {
       .mockRejectedValueOnce('offline')
     vi.stubGlobal('fetch', fetch)
     await render()
-    const logging = [...container.querySelectorAll('textarea')].find((item) =>
-      item.parentElement?.textContent?.includes('Device logging'),
-    )!
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(
-        logging,
-        'Local syslog',
-      )
-      logging.dispatchEvent(new Event('input', { bubbles: true }))
-    })
+    await typeSuggestion('deviceLogging', 'Local syslog')
     const save = [...container.querySelectorAll('button')].find(
       (item) => item.textContent === 'Save changes',
     )!
@@ -844,7 +1295,9 @@ describe('lifecycle review form', () => {
     expect(container.textContent).toContain('Permission revoked')
     await act(async () => save.click())
     expect(container.textContent).toContain('Could not save this record')
-    expect(logging.value).toBe('Local syslog')
+    expect(container.querySelector<HTMLInputElement>('#review-deviceLogging')?.value).toBe(
+      'Local syslog',
+    )
     const warn = new Event('beforeunload', { cancelable: true })
     window.dispatchEvent(warn)
     expect(warn.defaultPrevented).toBe(true)
@@ -997,22 +1450,15 @@ describe('lifecycle review form', () => {
       vi.fn(async () => ({ ok: false, json: async () => ({}) })),
     )
     await render()
-    const logging = [...container.querySelectorAll('textarea')].find((item) =>
-      item.parentElement?.textContent?.includes('Device logging'),
-    )!
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(
-        logging,
-        'Local syslog',
-      )
-      logging.dispatchEvent(new Event('input', { bubbles: true }))
-    })
+    await typeSuggestion('deviceLogging', 'Local syslog')
     await act(async () =>
       [...container.querySelectorAll('button')]
         .find((item) => item.textContent === 'Save changes')!
         .click(),
     )
     expect(container.textContent).toContain('Could not save this record')
-    expect(logging.value).toBe('Local syslog')
+    expect(container.querySelector<HTMLInputElement>('#review-deviceLogging')?.value).toBe(
+      'Local syslog',
+    )
   })
 })

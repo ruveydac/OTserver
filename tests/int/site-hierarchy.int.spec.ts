@@ -32,6 +32,7 @@ vi.mock('@payloadcms/ui', () => ({
   Gutter: ({ children }: { children: React.ReactNode }) => createElement('div', null, children),
   Link: ({ children, href }: { children: React.ReactNode; href: string }) =>
     createElement('a', { href }, children),
+  ReactSelect: () => createElement('select', { 'aria-label': 'Device accounts', multiple: true }),
   SelectInput: ({
     label,
     options,
@@ -195,6 +196,68 @@ describe('site catalogue, hierarchy, and Purdue classification', () => {
     expect(
       (await payload.findByID({ collection: 'assets', id: asset.id })).inventoryReviewNotes,
     ).toBeFalsy()
+  })
+
+  it('creates an exact class rule only for an administrator confirming a new class', async () => {
+    const source = await payload.find({
+      collection: 'asset-classes',
+      where: { legacyKey: { equals: 'other' } },
+      limit: 1,
+    })
+    const target = await payload.create({
+      collection: 'asset-classes',
+      data: { name: `Review class ${randomUUID()}`, assignmentPriority: 100 },
+    })
+    let createdID = ''
+    try {
+      const asset = await payload.create({
+        collection: 'assets',
+        data: {
+          name: `Rule review ${randomUUID()}`,
+          site: plant.id,
+          assetClass: source.docs[0].id,
+          status: 'unknown',
+          vendor: 'ACME (Test)',
+          model: 'Drive+1',
+        },
+      })
+      createdID = asset.id
+      const send = async (user: User, updatedAt: string) => {
+        const req = await createLocalReq(
+          {
+            user,
+            req: new Request('https://otserver.example/api/assets/review/inventory-review', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                updatedAt,
+                changes: { assetClass: target.id },
+                createRule: true,
+              }),
+            }) as never,
+          },
+          payload,
+        )
+        req.routeParams = { id: asset.id }
+        return saveInventoryReview('assets')(req)
+      }
+      await expect(send(writer, asset.updatedAt)).rejects.toThrow('Only administrators')
+      expect(
+        (await payload.findByID({ collection: 'assets', id: asset.id, depth: 0 })).assetClass,
+      ).toBe(source.docs[0].id)
+      await send(admin, asset.updatedAt)
+      const rule = (
+        await payload.findByID({ collection: 'asset-classes', id: target.id })
+      ).assignmentRules?.at(-1)
+      expect(rule?.conditions?.map(({ field, regex }) => [field, regex])).toEqual([
+        ['vendor', '^ACME \\(Test\\)$'],
+        ['model', '^Drive\\+1$'],
+      ])
+      await expect(send(admin, asset.updatedAt)).rejects.toThrow('changed. Reload')
+    } finally {
+      if (createdID) await payload.delete({ collection: 'assets', id: createdID })
+      await payload.delete({ collection: 'asset-classes', id: target.id })
+    }
   })
 
   it('saves virtual-system services and clears criticality without touching physical bindings', async () => {

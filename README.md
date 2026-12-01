@@ -148,6 +148,12 @@ review. Virtual-system services are editable on the review page. Physical servic
 mapped custom fields can be edited in their existing Payload records. The review uses the site's
 exact scope, not its descendants; it cannot discover missing
 assets or verify entered values automatically.
+Click or focus a review field to see its suggestions. Type a custom value when none fits; for
+multi-entry fields, press Enter to add it. Suggestions include known protocols, account roles
+recorded at the selected site, and common review evidence.
+When an administrator replaces an empty or Other asset class, they can also confirm an
+exact manufacturer-and-model rule for future automatic classification; declining saves the class
+without creating the rule.
 
 Supported import formats are OTserver Otter JSON, Siemens PRONETA topology XML, and Nmap XML
 produced with `-oX`.

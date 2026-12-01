@@ -124,7 +124,8 @@
       margin-bottom: 0.5rem;
     }
 
-    > input {
+    > input,
+    > select {
       background: var(--theme-input-bg);
       border: 1px solid var(--theme-elevation-450);
       border-radius: var(--style-radius-s);

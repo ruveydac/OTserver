@@ -1,6 +1,7 @@
 'use client'
 
-import { Banner, Button, SelectInput, TextareaInput, TextInput } from '@payloadcms/ui'
+import { Banner, Button, SelectInput, TextInput } from '@payloadcms/ui'
+import SuggestedInput from './SuggestedInput'
 import type { Asset, VirtualSystem } from '@/payload-types'
 import type { InventoryQualityRow } from '@/application/inventoryQuality'
 import type { InventoryPriorityField } from '@/domain/inventoryQuality'
@@ -13,7 +14,7 @@ import {
   type MouseEvent,
 } from 'react'
 
-type Option = { value: string; label: string }
+type Option = { value: string; label: string; isOther?: boolean }
 type Field = { value: InventoryPriorityField; label: string }
 type Editable = {
   assetNumber?: string | null
@@ -39,7 +40,7 @@ type Editable = {
 }
 
 const textFields = [
-  { name: 'assetNumber', label: 'Asset number', group: 'Identification' },
+  { name: 'assetNumber', label: 'Asset number / tag', group: 'Identification' },
   { name: 'vendor', label: 'Manufacturer', group: 'Identification' },
   { name: 'model', label: 'Model', group: 'Identification' },
   { name: 'hostname', label: 'Hostname', group: 'Network' },
@@ -52,7 +53,20 @@ const textFields = [
 const date = (value: string | null | undefined) => value?.slice(0, 10) || ''
 const relation = (value: unknown) =>
   value && typeof value === 'object' && 'id' in value ? String(value.id) : String(value || '')
-const initialValues = (asset: Asset | VirtualSystem): Editable => ({
+const today = () => new Date().toLocaleDateString('en-CA')
+const sixMonths = () => {
+  const now = new Date()
+  const day = now.getDate()
+  now.setDate(1)
+  now.setMonth(now.getMonth() + 6)
+  now.setDate(Math.min(day, new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate()))
+  return now.toLocaleDateString('en-CA')
+}
+const initialValues = (
+  asset: Asset | VirtualSystem,
+  reviewer: string,
+  canEdit: boolean,
+): Editable => ({
   assetNumber: asset.assetNumber || '',
   hostname: asset.hostname || '',
   supportedProtocols: asset.supportedProtocols || '',
@@ -67,10 +81,10 @@ const initialValues = (asset: Asset | VirtualSystem): Editable => ({
   location: asset.location || '',
   protocols: asset.protocols || [],
   manualTags: (asset.manualTags || []).map(relation),
-  inventoryReviewedAt: date(asset.inventoryReviewedAt),
-  inventoryReviewedBy: asset.inventoryReviewedBy || '',
+  inventoryReviewedAt: canEdit ? today() : date(asset.inventoryReviewedAt),
+  inventoryReviewedBy: canEdit ? reviewer : asset.inventoryReviewedBy || '',
   inventoryReviewNotes: asset.inventoryReviewNotes || '',
-  inventoryReviewDue: date(asset.inventoryReviewDue),
+  inventoryReviewDue: canEdit ? sixMonths() : date(asset.inventoryReviewDue),
   inventoryNotApplicable: (asset.inventoryNotApplicable || []).map(({ id, field, reason }) => ({
     id,
     field,
@@ -83,6 +97,9 @@ export default function ReviewForm({
   admin,
   api,
   canEdit,
+  canCreateRules,
+  accountOptions,
+  reviewer,
   classes,
   criticalityTags,
   current,
@@ -93,10 +110,14 @@ export default function ReviewForm({
   qualityURL,
   total,
   protocolOptions,
+  protocolSuggestions = [],
 }: {
   admin: string
   api: string
   canEdit: boolean
+  canCreateRules: boolean
+  accountOptions: Option[]
+  reviewer: string
   classes: Option[]
   criticalityTags: Option[]
   current: InventoryQualityRow
@@ -107,14 +128,21 @@ export default function ReviewForm({
   position: number
   total: number
   protocolOptions: Option[]
+  protocolSuggestions?: Option[]
 }) {
   const asset = current.asset
-  const [saved] = useState(() => initialValues(asset))
-  const [draft, setDraft] = useState(() => initialValues(asset))
+  const [saved] = useState(() => initialValues(asset, reviewer, canEdit))
+  const [draft, setDraft] = useState(saved)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
   const [exceptionOpen, setExceptionOpen] = useState('')
+  const [suggestedProtocols, setSuggestedProtocols] = useState([
+    ...protocolOptions,
+    ...protocolSuggestions.filter(
+      ({ value }) => !protocolOptions.some((option) => option.value === value),
+    ),
+  ])
   const allowUnload = useRef(false)
   const changed = (Object.keys(draft) as (keyof Editable)[]).filter(
     (key) => JSON.stringify(draft[key]) !== JSON.stringify(saved[key]),
@@ -143,6 +171,14 @@ export default function ReviewForm({
   const set = (key: keyof Editable, value: Editable[keyof Editable]) => {
     setDraft((old) => ({ ...old, [key]: value }))
     setMessage('')
+  }
+  const addProtocol = (value: string) => {
+    const protocol = value.trim()
+    if (
+      protocol &&
+      !suggestedProtocols.some(({ value }) => value.toLowerCase() === protocol.toLowerCase())
+    )
+      setSuggestedProtocols((old) => [...old, { value: protocol, label: protocol }])
   }
   const confirmClass = async () => {
     if (!canEdit || modified || busy) return
@@ -217,6 +253,23 @@ export default function ReviewForm({
       changes.inventoryReviewDue = draft.inventoryReviewDue
     }
     const criticalityChanged = changed.includes('manualTags')
+    const previousClass = classes.find(({ value }) => value === saved.assetClass)
+    const selectedClass = classes.find(({ value }) => value === draft.assetClass)
+    const suggestRule =
+      current.kind === 'physical' &&
+      canCreateRules &&
+      (!previousClass || previousClass.isOther) &&
+      selectedClass &&
+      !selectedClass.isOther &&
+      saved.assetClass !== draft.assetClass &&
+      draft.vendor?.trim() &&
+      draft.model?.trim()
+    const createRule = Boolean(
+      suggestRule &&
+      window.confirm(
+        `Create an automatic classification rule for manufacturer "${draft.vendor}" and model "${draft.model}" to assign ${selectedClass.label}? Cancel saves the class without creating a rule.`,
+      ),
+    )
     if (!changed.length && !reviewAndNext) {
       setMessage('No changes to save.')
       return
@@ -233,6 +286,7 @@ export default function ReviewForm({
             updatedAt: asset.updatedAt,
             changes,
             ...(criticalityChanged ? { criticality: selectedCriticality || null } : {}),
+            ...(createRule ? { createRule: true } : {}),
           }),
         },
       )
@@ -354,15 +408,30 @@ export default function ReviewForm({
                 .filter((item) => item.group === group)
                 .map(({ name, label }) => (
                   <div className="lifecycle-review__control" key={name}>
-                    <TextInput
-                      label={label}
-                      path={name}
-                      value={draft[name] || ''}
-                      onChange={(event: ChangeEvent<HTMLInputElement>) =>
-                        set(name, event.target.value)
-                      }
-                      readOnly={!canEdit}
-                    />
+                    {name === 'operatingSystem' ? (
+                      <SuggestedInput
+                        label={label}
+                        name={name}
+                        value={draft[name] || ''}
+                        options={
+                          'firmwareVersion' in asset && asset.firmwareVersion
+                            ? [{ value: 'Proprietary firmware', label: 'Proprietary firmware' }]
+                            : []
+                        }
+                        onChange={(value) => set(name, value)}
+                        readOnly={!canEdit}
+                      />
+                    ) : (
+                      <TextInput
+                        label={label}
+                        path={name}
+                        value={draft[name] || ''}
+                        onChange={(event: ChangeEvent<HTMLInputElement>) =>
+                          set(name, event.target.value)
+                        }
+                        readOnly={!canEdit}
+                      />
+                    )}
                     {current.equivalents[name] ? (
                       <small>
                         Mapped custom value: {current.equivalents[name]}.{' '}
@@ -413,11 +482,16 @@ export default function ReviewForm({
                     }
                     readOnly={!canEdit}
                   />
-                  <TextareaInput
+                  <SuggestedInput
                     label="Supported communication protocols"
-                    path="supportedProtocols"
+                    name="supportedProtocols"
+                    multiple
+                    options={suggestedProtocols}
                     value={draft.supportedProtocols || ''}
-                    onChange={(event) => set('supportedProtocols', event.target.value)}
+                    onChange={(value) => {
+                      value.split('\n').forEach(addProtocol)
+                      set('supportedProtocols', value)
+                    }}
                     readOnly={!canEdit}
                     description="Document support separately from protocols actually observed."
                   />
@@ -597,18 +671,24 @@ export default function ReviewForm({
                       Multiple criticality tags are assigned. Select one to resolve the conflict.
                     </p>
                   ) : null}
-                  <TextareaInput
+                  <SuggestedInput
                     label="Device logging"
-                    path="deviceLogging"
+                    name="deviceLogging"
+                    options={['Local', 'Central/SIEM', 'Disabled'].map((value) => ({
+                      value,
+                      label: value,
+                    }))}
                     value={draft.deviceLogging || ''}
-                    onChange={(event) => set('deviceLogging', event.target.value)}
+                    onChange={(value) => set('deviceLogging', value)}
                     readOnly={!canEdit}
                   />
-                  <TextareaInput
-                    label="Expected device accounts"
-                    path="deviceAccounts"
+                  <SuggestedInput
+                    label="Device accounts"
+                    name="deviceAccounts"
+                    multiple
+                    options={accountOptions}
                     value={draft.deviceAccounts || ''}
-                    onChange={(event) => set('deviceAccounts', event.target.value)}
+                    onChange={(value) => set('deviceAccounts', value)}
                     readOnly={!canEdit}
                     description="Record account roles or a register reference. Do not enter credentials."
                   />
@@ -702,11 +782,16 @@ export default function ReviewForm({
                 />
               </div>
             ))}
-            <TextareaInput
+            <SuggestedInput
               label="Inventory review evidence"
-              path="inventoryReviewNotes"
+              name="inventoryReviewNotes"
+              multiple
+              options={['Walkdown', 'Drawing', 'Work order', 'Expert knowledge'].map((value) => ({
+                value,
+                label: value,
+              }))}
               value={draft.inventoryReviewNotes || ''}
-              onChange={(event) => set('inventoryReviewNotes', event.target.value)}
+              onChange={(value) => set('inventoryReviewNotes', value)}
               readOnly={!canEdit}
               description="Add the drawing, walkdown, work order, or other verification reference."
             />

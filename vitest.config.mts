@@ -25,6 +25,7 @@ export default defineConfig({
     fileParallelism: false,
     include: ['tests/int/**/*.int.spec.{ts,tsx}'],
     setupFiles: ['./vitest.setup.ts'],
+    server: { deps: { inline: ['@payloadcms/ui'] } },
     // Integration tests boot Payload against a real MongoDB; the 5s default is too tight.
     hookTimeout: 60_000,
     testTimeout: 60_000,

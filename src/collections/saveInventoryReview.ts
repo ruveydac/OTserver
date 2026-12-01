@@ -1,5 +1,5 @@
 import { APIError, type PayloadHandler } from 'payload'
-import { relationshipID } from '../access/authorization'
+import { getAuthorization, relationshipID } from '../access/authorization'
 import { inTransaction } from '../integrations/payload/transactions'
 
 const editable = new Set([
@@ -69,7 +69,9 @@ export const saveInventoryReview =
       ) ||
       (Object.hasOwn(input, 'criticality') &&
         input.criticality !== null &&
-        typeof input.criticality !== 'string')
+        typeof input.criticality !== 'string') ||
+      (Object.hasOwn(input, 'createRule') && input.createRule !== true) ||
+      (input.createRule && collection !== 'assets')
     )
       throw new APIError('Invalid review fields.', 400)
     const fields = changes as Record<string, unknown>
@@ -86,6 +88,73 @@ export const saveInventoryReview =
       })
       if (asset.updatedAt !== input.updatedAt)
         throw new APIError('This record changed. Reload it before saving.', 409)
+      if (input.createRule) {
+        const authorization = await getAuthorization(req)
+        if (!authorization.isAdmin)
+          throw new APIError('Only administrators can create class rules.', 403)
+        const previousID = relationshipID(asset.assetClass)
+        const targetID = fields.assetClass
+        if (typeof targetID !== 'string' || !targetID || targetID === previousID)
+          throw new APIError('Select a new asset class before creating a rule.', 400)
+        const previous = previousID
+          ? await req.payload.findByID({
+              collection: 'asset-classes',
+              id: previousID,
+              depth: 0,
+              overrideAccess: false,
+              req,
+            })
+          : null
+        const target = await req.payload.findByID({
+          collection: 'asset-classes',
+          id: targetID,
+          depth: 0,
+          overrideAccess: false,
+          req,
+        })
+        if ((previous && previous.legacyKey !== 'other') || target.legacyKey === 'other')
+          throw new APIError(
+            'Rules can only be suggested when replacing an empty or Other class.',
+            400,
+          )
+        const vendor = fields.vendor === undefined ? asset.vendor : fields.vendor
+        const model = fields.model === undefined ? asset.model : fields.model
+        if (
+          typeof vendor !== 'string' ||
+          typeof model !== 'string' ||
+          !vendor.trim() ||
+          !model.trim() ||
+          vendor.length > 100 ||
+          model.length > 100
+        )
+          throw new APIError('Enter a manufacturer and model before creating a rule.', 400)
+        const exact = (value: string) => `^${value.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`
+        const conditions = [
+          { field: 'vendor' as const, regex: exact(vendor) },
+          { field: 'model' as const, regex: exact(model) },
+        ]
+        if (
+          !target.assignmentRules?.some(
+            (rule) =>
+              rule.conditions?.length === 2 &&
+              rule.conditions.every(
+                (condition, index) =>
+                  condition.field === conditions[index].field &&
+                  condition.regex === conditions[index].regex,
+              ),
+          )
+        ) {
+          await req.payload.update({
+            collection: 'asset-classes',
+            id: targetID,
+            data: {
+              assignmentRules: [...(target.assignmentRules || []), { enabled: true, conditions }],
+            },
+            overrideAccess: false,
+            req,
+          })
+        }
+      }
       if (Object.hasOwn(input, 'criticality')) {
         const groups = await req.payload.find({
           collection: 'tag-groups',

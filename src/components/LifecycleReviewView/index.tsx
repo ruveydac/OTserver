@@ -116,6 +116,48 @@ const LifecycleReviewView = async (props: AdminViewServerProps) => {
         },
       })
     : undefined
+  const siteAccounts = current
+    ? await Promise.all(
+        (['assets', 'virtual-systems'] as const).map((collection) =>
+          payload.find({
+            collection,
+            depth: 0,
+            pagination: false,
+            overrideAccess: false,
+            req,
+            where: { site: { equals: selected!.id } },
+            select: { deviceAccounts: true, protocols: true, supportedProtocols: true },
+          }),
+        ),
+      )
+    : []
+  const accountOptions = [
+    ...new Set(
+      siteAccounts.flatMap(({ docs }) =>
+        docs.flatMap(({ deviceAccounts }) =>
+          (deviceAccounts || '')
+            .split(/\r?\n|,/)
+            .map((value) => value.trim())
+            .filter(Boolean),
+        ),
+      ),
+    ),
+  ]
+    .sort()
+    .map((value) => ({ value, label: value }))
+  const siteProtocols = [
+    ...new Set(
+      siteAccounts.flatMap(({ docs }) =>
+        docs.flatMap(({ protocols, supportedProtocols }) => [
+          ...(protocols || []),
+          ...(supportedProtocols || '')
+            .split('\n')
+            .map((value) => value.trim())
+            .filter(Boolean),
+        ]),
+      ),
+    ),
+  ].map((value) => ({ value, label: value }))
   const url = (index: number) =>
     `${admin}/lifecycle-review?${new URLSearchParams({ site: selected!.id, step: String(index) })}`
 
@@ -173,8 +215,15 @@ const LifecycleReviewView = async (props: AdminViewServerProps) => {
               admin={admin}
               api={payload.config.routes.api || '/api'}
               canEdit={canEdit}
+              canCreateRules={authorization.isAdmin}
+              accountOptions={accountOptions}
+              reviewer={req.user?.collection === 'users' ? req.user.name || req.user.email : ''}
               classes={
-                classes?.docs.map(({ id, name }) => ({ value: String(id), label: name })) || []
+                classes?.docs.map(({ id, name, legacyKey }) => ({
+                  value: String(id),
+                  label: name,
+                  isOther: legacyKey === 'other',
+                })) || []
               }
               criticalityTags={
                 criticalityTags?.docs.map(({ id, name }) => ({ value: String(id), label: name })) ||
@@ -188,6 +237,7 @@ const LifecycleReviewView = async (props: AdminViewServerProps) => {
               next={step < total ? url(step + 1) : undefined}
               previous={step > 1 ? url(step - 1) : undefined}
               position={step}
+              protocolSuggestions={siteProtocols}
               protocolOptions={(() => {
                 const field = Assets.fields.find(
                   (item) => 'name' in item && item.name === 'protocols',
