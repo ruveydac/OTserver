@@ -11,6 +11,10 @@ import { relationship as validateRelationship } from 'payload/shared'
 import { isDeepStrictEqual } from 'node:util'
 
 import { adminOnly, relationshipID } from '../access/authorization'
+import {
+  lockVirtualSystemReferences,
+  virtualReferenceRevision,
+} from '../application/virtualSystemReferences'
 import defaultRuleSeed from '../data/default-asset-class-rules.json'
 import { validateAssignmentRegex } from '../domain/assignmentRegex'
 import { metadataGroups, type MetadataMatch } from '../metadata/catalog'
@@ -516,8 +520,10 @@ const queueAssetClassReapply: CollectionAfterChangeHook = async ({
 }
 
 const preventDeletingUsedClass: CollectionBeforeDeleteHook = async ({ id, req }) => {
+  await lockVirtualSystemReferences([{ collection: 'asset-classes', id }], req)
   const assets = await req.payload.count({
     collection: 'assets',
+    trash: true,
     overrideAccess: true,
     req,
     where: { assetClass: { equals: id } },
@@ -525,6 +531,15 @@ const preventDeletingUsedClass: CollectionBeforeDeleteHook = async ({ id, req })
   if (assets.totalDocs) {
     throw new APIError('Reassign affected assets before deleting this asset class.', 400)
   }
+  const virtualSystems = await req.payload.count({
+    collection: 'virtual-systems',
+    trash: true,
+    overrideAccess: true,
+    req,
+    where: { assetClass: { equals: id } },
+  })
+  if (virtualSystems.totalDocs)
+    throw new APIError('Reassign affected virtual systems before deleting this asset class.', 400)
 }
 
 export const AssetClasses: CollectionConfig = {
@@ -553,6 +568,7 @@ export const AssetClasses: CollectionConfig = {
   },
   defaultSort: 'name',
   fields: [
+    { ...virtualReferenceRevision },
     {
       name: 'assetsLink',
       type: 'ui',

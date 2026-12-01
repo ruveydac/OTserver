@@ -1198,7 +1198,7 @@ describe('asset CRUD', () => {
 
       expect(imported).toMatchObject({
         createdAssets: 7,
-        skippedAssets: 3,
+        skippedAssets: 1,
         sourceVersion: '7.92',
         status: 'completed',
         updatedAssets: 0,

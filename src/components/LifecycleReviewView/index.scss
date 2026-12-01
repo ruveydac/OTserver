@@ -1,0 +1,267 @@
+.lifecycle-review {
+  max-width: 1100px;
+  padding-bottom: var(--spacing-view-bottom);
+
+  &__header {
+    margin-bottom: 2rem;
+
+    h1 {
+      margin-bottom: 0.5rem;
+    }
+
+    p {
+      color: var(--theme-elevation-700);
+      margin: 0;
+    }
+  }
+
+  &__site {
+    align-items: end;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1rem;
+
+    .field-type {
+      margin-bottom: 0;
+      max-width: 100%;
+      width: min(100%, 430px);
+    }
+
+    .btn {
+      min-height: 44px;
+    }
+  }
+
+  &__scope {
+    color: var(--theme-elevation-700);
+    font-size: 0.875rem;
+    margin: 0.65rem 0 2rem;
+  }
+
+  &__empty,
+  &__summary {
+    background: var(--theme-elevation-50);
+    border: 1px solid var(--theme-elevation-200);
+    border-radius: var(--style-radius-s);
+    padding: 1.5rem;
+
+    h2,
+    p {
+      margin: 0;
+    }
+
+    p + p,
+    h2 + p,
+    strong + p {
+      margin-top: 0.5rem;
+    }
+  }
+
+  &__record-heading {
+    align-items: flex-end;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1rem;
+    justify-content: space-between;
+    margin-bottom: 1.5rem;
+
+    h2 {
+      margin: 0;
+      overflow-wrap: anywhere;
+    }
+
+    p {
+      color: var(--theme-elevation-700);
+      margin: 0.35rem 0 0;
+    }
+  }
+
+  &__step {
+    font-weight: 600;
+  }
+
+  &__summary {
+    border-color: var(--theme-elevation-450);
+    margin-bottom: 2rem;
+    overflow-wrap: anywhere;
+  }
+
+  &__section {
+    border-top: 1px solid var(--theme-elevation-200);
+    padding: 1.75rem 0;
+
+    h3 {
+      margin: 0 0 1.25rem;
+    }
+
+    > p {
+      color: var(--theme-elevation-700);
+      margin: -0.5rem 0 1rem;
+    }
+  }
+
+  &__grid {
+    display: grid;
+    gap: 0.5rem 1.5rem;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+
+    > * {
+      min-width: 0;
+    }
+
+    > .textarea,
+    > .lifecycle-review__related {
+      grid-column: 1 / -1;
+    }
+  }
+
+  &__control {
+    min-width: 0;
+
+    > label {
+      display: block;
+      font-weight: 600;
+      margin-bottom: 0.5rem;
+    }
+
+    > input,
+    > select {
+      background: var(--theme-input-bg);
+      border: 1px solid var(--theme-elevation-450);
+      border-radius: var(--style-radius-s);
+      color: var(--theme-text);
+      min-height: 44px;
+      padding: 0.5rem 0.75rem;
+      width: 100%;
+    }
+
+    small {
+      display: block;
+      margin: 0.25rem 0 0.75rem;
+      overflow-wrap: anywhere;
+    }
+  }
+
+  &__related {
+    background: var(--theme-elevation-50);
+    border: 1px solid var(--theme-elevation-200);
+    padding: 1rem;
+
+    h4,
+    p {
+      margin: 0 0 0.5rem;
+    }
+
+    ul {
+      margin: 0 0 0.75rem;
+      padding-left: 1.5rem;
+    }
+  }
+
+  &__service {
+    display: grid;
+    gap: 0.75rem;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    margin: 0.75rem 0;
+    padding-bottom: 0.75rem;
+    border-bottom: 1px solid var(--theme-elevation-200);
+
+    label {
+      display: grid;
+      gap: 0.35rem;
+      min-width: 0;
+    }
+
+    input,
+    select {
+      background: var(--theme-input-bg);
+      border: 1px solid var(--theme-elevation-450);
+      border-radius: var(--style-radius-s);
+      color: var(--theme-text);
+      min-height: 44px;
+      padding: 0.5rem;
+      width: 100%;
+    }
+  }
+
+  &__checklist {
+    border: 1px solid var(--theme-elevation-200);
+    list-style: none;
+    margin: 0;
+    padding: 0;
+
+    li {
+      border-bottom: 1px solid var(--theme-elevation-200);
+      padding: 0.75rem 1rem;
+
+      &:last-child {
+        border-bottom: 0;
+      }
+
+      > div:first-child {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.5rem 1rem;
+        justify-content: space-between;
+      }
+
+      p {
+        margin: 0.5rem 0;
+      }
+    }
+  }
+
+  &__text-button {
+    background: none;
+    border: 0;
+    color: var(--theme-text);
+    cursor: pointer;
+    min-height: 44px;
+    padding: 0;
+    text-decoration: underline;
+  }
+
+  &__actions,
+  &__save,
+  &__actions nav {
+    align-items: center;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem 1.5rem;
+  }
+
+  &__actions {
+    justify-content: space-between;
+    padding: 1rem 0;
+  }
+
+  &__end,
+  &__help {
+    margin-top: 1.5rem;
+  }
+
+  :is(button, a, input, select, summary):focus-visible {
+    outline: 2px solid var(--theme-text);
+    outline-offset: 2px;
+  }
+
+  @media (max-width: 700px) {
+    &__grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    &__site .field-type {
+      width: 100%;
+    }
+
+    &__service {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    &__actions,
+    &__save {
+      align-items: stretch;
+      flex-direction: column;
+    }
+  }
+}

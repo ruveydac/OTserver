@@ -122,6 +122,16 @@ export const UserRoles: CollectionConfig = {
       label: 'Otter configuration access',
     },
     {
+      name: 'approveChanges',
+      type: 'checkbox',
+      defaultValue: false,
+      label: 'Approve changes',
+      admin: {
+        condition: (data) => !data.isAdmin,
+        description: 'Approve production changes at sites where this role has write access.',
+      },
+    },
+    {
       name: 'permissions',
       type: 'array',
       admin: {

@@ -6,6 +6,7 @@ import { Brand } from '@/components/Brand'
 import { formatDateTime, statusLabels } from '@/components/labels'
 import type { User } from '@/payload-types'
 import { authenticatedAdminUser } from '@/integrations/payload/adminUser'
+import { inventoryQualitySummary } from '@/application/inventoryQuality'
 
 import './index.scss'
 
@@ -19,7 +20,7 @@ const BeforeDashboard = async ({
 }) => {
   const user = await authenticatedAdminUser(payload)
   const admin = payload.config.routes.admin
-  const [total, online, offline, sites, recent] = await Promise.all([
+  const [total, online, offline, sites, recent, quality] = await Promise.all([
     payload.count({ collection: 'assets', overrideAccess: false, user }),
     payload.count({
       collection: 'assets',
@@ -48,6 +49,7 @@ const BeforeDashboard = async ({
       sort: '-updatedAt',
       user,
     }),
+    inventoryQualitySummary({ payload, user }),
   ])
 
   const metrics = [
@@ -55,6 +57,10 @@ const BeforeDashboard = async ({
     { label: 'Online', value: online.totalDocs },
     { label: 'Offline', value: offline.totalDocs },
     { label: 'Sites', value: sites.totalDocs },
+    {
+      label: 'Inventory field coverage',
+      value: quality.percentage === null ? 'Not available' : `${quality.percentage}%`,
+    },
   ]
   const canCreateAssets = Boolean(permissions?.collections?.assets?.create)
   const canCreateImports = Boolean(permissions?.collections?.['asset-imports']?.create)
@@ -109,6 +115,12 @@ const BeforeDashboard = async ({
           </div>
         ))}
       </div>
+
+      <p>
+        High-priority fields recorded or marked not applicable with a reason, across accessible
+        active assets and virtual systems. This does not measure undiscovered assets.{' '}
+        <Link href={`${admin}/inventory-quality`}>Review inventory quality</Link>
+      </p>
 
       <div className="before-dashboard__recent">
         <div className="before-dashboard__section-heading">

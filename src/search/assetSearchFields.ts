@@ -17,6 +17,8 @@ export const assetSearchFields: Record<string, AssetSearchField> = {
   softwareversion: { kind: 'text', path: 'softwareVersion' },
   versioncomponent: { kind: 'text', path: 'versionComponent' },
   assetowner: { kind: 'text', path: 'assetOwner' },
+  assetnumber: { kind: 'text', path: 'assetNumber', wherePath: 'assetNumber' },
+  hostname: { kind: 'text', path: 'hostname', wherePath: 'hostname' },
   uuid: { kind: 'keyword', path: 'uuid' },
   lifecycle: { kind: 'keyword', path: 'lifecycle' },
   physicalkind: { kind: 'keyword', path: 'physicalKind' },

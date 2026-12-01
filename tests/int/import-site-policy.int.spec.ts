@@ -67,7 +67,7 @@ const request = async (route: string, token = jwt, body?: unknown, id?: string) 
 }
 
 const nmap = Buffer.from(
-  '<nmaprun scanner="nmap" version="7.95"><host><status state="up"/><address addr="192.0.2.42" addrtype="ipv4"/><address addr="02:00:00:12:34:56" addrtype="mac"/><hostnames><hostname name="Policy PLC"/></hostnames></host></nmaprun>',
+  '<nmaprun scanner="nmap" version="7.95" start="1700000000"><host><status state="up"/><address addr="192.0.2.42" addrtype="ipv4"/><address addr="02:00:00:12:34:56" addrtype="mac"/><hostnames><hostname name="Policy PLC"/></hostnames></host></nmaprun>',
 )
 const upload = async (
   site: string,

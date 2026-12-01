@@ -140,6 +140,21 @@ can upload feeds and signed Otter releases manually.
 2. Add assets manually or create an import, selecting its site and discovery source.
 3. Review the import results, then open an asset to see its details and history.
 
+Under **Review > Lifecycle review**, select one site to step through its active physical assets and
+virtual systems. The review shows CISA's high-priority inventory fields and their recorded values.
+Edit the fields on the page, explain fields that do not apply, and save corrections before continuing.
+After checking a record, enter its review date, reviewer, evidence, and next due date, then save the
+review. Virtual-system services are editable on the review page. Physical service bindings and
+mapped custom fields can be edited in their existing Payload records. The review uses the site's
+exact scope, not its descendants; it cannot discover missing
+assets or verify entered values automatically.
+Click or focus a review field to see its suggestions. Type a custom value when none fits; for
+multi-entry fields, press Enter to add it. Suggestions include known protocols, account roles
+recorded at the selected site, and common review evidence.
+When an administrator replaces an empty or Other asset class, they can also confirm an
+exact manufacturer-and-model rule for future automatic classification; declining saves the class
+without creating the rule.
+
 Supported import formats are OTserver Otter JSON, Siemens PRONETA topology XML, and Nmap XML
 produced with `-oX`.
 

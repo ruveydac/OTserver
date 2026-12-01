@@ -9,6 +9,7 @@ import {
 } from 'payload'
 
 type Authorization = {
+  canApproveChanges: boolean
   canConfigureOtter: boolean
   isAdmin: boolean
   readableSiteIDs: string[]
@@ -16,6 +17,7 @@ type Authorization = {
 }
 
 const noAuthorization: Authorization = {
+  canApproveChanges: false,
   canConfigureOtter: false,
   isAdmin: false,
   readableSiteIDs: [],
@@ -86,7 +88,13 @@ export const getAuthorization = async (req: PayloadRequest): Promise<Authorizati
     })
     const role = roles.docs[0]
     if (!role) return noAuthorization
-    if (role.isAdmin) return { ...noAuthorization, canConfigureOtter: true, isAdmin: true }
+    if (role.isAdmin)
+      return {
+        ...noAuthorization,
+        canApproveChanges: true,
+        canConfigureOtter: true,
+        isAdmin: true,
+      }
 
     const readableRoots = new Set<string>()
     const writableRoots = new Set<string>()
@@ -100,6 +108,7 @@ export const getAuthorization = async (req: PayloadRequest): Promise<Authorizati
     const readableSiteIDs = await getSiteAndDescendantIDs([...readableRoots], req)
     const writableSiteIDs = await getSiteAndDescendantIDs([...writableRoots], req)
     return {
+      canApproveChanges: Boolean(role.approveChanges),
       canConfigureOtter: Boolean(role.otterConfig),
       isAdmin: false,
       readableSiteIDs,

@@ -73,6 +73,16 @@ export const ApplicationSettings: GlobalConfig = {
   },
   fields: [
     {
+      name: 'changeManagementEnabled',
+      label: 'Enable change management',
+      type: 'checkbox',
+      defaultValue: false,
+      admin: {
+        description: 'Disabling hides the Changes register and preserves its records and history.',
+        components: { Description: '@/components/Changes/ChangeSettingNotice' },
+      },
+    },
+    {
       name: 'mcpEnabled',
       label: 'Enable MCP access',
       type: 'checkbox',

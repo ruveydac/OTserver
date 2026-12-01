@@ -1166,7 +1166,7 @@ describe('OTserver Otter importer', () => {
       expect(imported).toMatchObject({
         createdAssets: 2,
         scanMetadata: { scan: file.scan, scanner: file.scanner },
-        skippedAssets: 3,
+        skippedAssets: 1,
         sourceVersion: '0.2.0',
         status: 'completed',
         unresolved: file.unresolved,
