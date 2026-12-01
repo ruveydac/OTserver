@@ -133,6 +133,7 @@ beforeEach(() => {
   state.showError = false
   state.site = undefined
   state.value = null
+  ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
   container = document.createElement('div')
   document.body.append(container)
   root = createRoot(container)
@@ -141,6 +142,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount())
   container.remove()
+  delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT
   vi.unstubAllGlobals()
 })
 
@@ -149,15 +151,27 @@ describe('change management admin UI', () => {
     state.site = 'site-1'
     state.value = 'former-user'
     state.savedName = 'Former operator'
-    const fetch = vi.fn(async () => ({
-      ok: true,
-      json: async () => [{ id: 'current-user', name: 'Current operator' }],
-    }))
+    let resolveRequest!: (response: {
+      ok: boolean
+      json: () => Promise<{ id: string; name: string }[]>
+    }) => void
+    const pending = new Promise<{
+      ok: boolean
+      json: () => Promise<{ id: string; name: string }[]>
+    }>((resolve) => {
+      resolveRequest = resolve
+    })
+    const fetch = vi.fn(() => pending)
     vi.stubGlobal('fetch', fetch)
 
     await renderAssignee()
     expect(container.textContent).toContain('Loading eligible assignees')
-    await flushFetch()
+    await act(async () =>
+      resolveRequest({
+        ok: true,
+        json: async () => [{ id: 'current-user', name: 'Current operator' }],
+      }),
+    )
 
     expect(fetch).toHaveBeenCalledWith(
       '/api/changes/assignees?site=site-1',

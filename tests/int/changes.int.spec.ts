@@ -1,4 +1,5 @@
 import config from '@/payload.config'
+import { renderToStaticMarkup } from 'react-dom/server'
 import {
   createLocalReq,
   docAccessOperation,
@@ -172,6 +173,16 @@ describe('production changes', () => {
       req: await createLocalReq({ user: writer }, payload),
     })
     expect(permissions.create).toBe(true)
+  })
+
+  it('shows active-change counts only to administrators', async () => {
+    const req = await createLocalReq({ user: admin }, payload)
+    const notice = async () => renderToStaticMarkup(await ChangeSettingNotice({ req }))
+    expect(await notice()).not.toContain('Scheduled or in progress')
+
+    const submitted = await edit(await draft(), plan())
+    await edit(submitted, { status: 'scheduled' }, approver)
+    expect(await notice()).toContain('Scheduled or in progress: 1')
   })
 
   it('uses mapped production sites and validates optional asset links and the assignee', async () => {
