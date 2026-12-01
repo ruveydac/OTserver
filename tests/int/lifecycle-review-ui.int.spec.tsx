@@ -125,6 +125,7 @@ const render = async (
   protocolOptions: { value: string; label: string }[] = [],
   next: string | null = '/admin/lifecycle-review?site=site-1&step=2',
   previous?: string,
+  protocolSuggestions: { value: string; label: string }[] = [],
 ) => {
   await act(async () => {
     root.render(
@@ -146,11 +147,29 @@ const render = async (
         position={1}
         previous={previous}
         protocolOptions={protocolOptions}
+        protocolSuggestions={protocolSuggestions}
         qualityURL="/admin/inventory-quality?site=site-1"
         total={2}
       />,
     )
   })
+}
+
+const stubLocation = () => {
+  const reload = vi.fn()
+  const assign = vi.fn()
+  const currentWindow = window
+  vi.stubGlobal(
+    'window',
+    new Proxy(currentWindow, {
+      get(target, property) {
+        if (property === 'location') return { reload, assign }
+        const value = Reflect.get(target, property, target)
+        return typeof value === 'function' ? value.bind(target) : value
+      },
+    }),
+  )
+  return { reload, assign }
 }
 
 beforeEach(() => {
@@ -330,6 +349,20 @@ describe('lifecycle review form', () => {
     expect(
       container.querySelector('#review-inventoryReviewNotes')!.closest('.field-type')?.textContent,
     ).toContain('Drawing')
+  })
+
+  it('combines site protocol suggestions without duplicating configured options', async () => {
+    await render(true, row, [], [], [{ value: 'Modbus', label: 'Modbus' }], undefined, undefined, [
+      { value: 'Modbus', label: 'Modbus' },
+      { value: 'DNP3', label: 'DNP3' },
+    ])
+    await chooseSuggestion('supportedProtocols', 'DNP3')
+    await typeSuggestion('supportedProtocols', 'Modbus')
+    expect(
+      [...container.querySelectorAll('[role="option"]')].filter(
+        (option) => option.textContent === 'Modbus',
+      ),
+    ).toHaveLength(1)
   })
 
   it('ignores incomplete and duplicate protocol entries', async () => {
@@ -745,6 +778,45 @@ describe('lifecycle review form', () => {
       },
     )
     expect(container.textContent).toContain('Confirmation failed')
+  })
+
+  it('reloads after confirming an existing class succeeds', async () => {
+    const location = stubLocation()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({ ok: true, json: async () => ({ saved: true }) })),
+    )
+    await render(
+      true,
+      {
+        ...row,
+        asset: { ...row.asset, assetClass: 'class-1' } as never,
+        statuses: { ...row.statuses, assetClass: 'missing' },
+      },
+      [{ value: 'class-1', label: 'Pump' }],
+    )
+    await act(async () =>
+      [...container.querySelectorAll('button')]
+        .find((button) => button.textContent === 'Confirm this asset class')!
+        .click(),
+    )
+    expect(location.reload).toHaveBeenCalledOnce()
+  })
+
+  it('reloads after an ordinary review save succeeds', async () => {
+    const location = stubLocation()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({ ok: true, json: async () => ({ saved: true }) })),
+    )
+    await render()
+    await typeSuggestion('deviceLogging', 'Central/SIEM')
+    await act(async () =>
+      [...container.querySelectorAll('button')]
+        .find((button) => button.textContent === 'Save changes')!
+        .click(),
+    )
+    expect(location.reload).toHaveBeenCalledOnce()
   })
 
   it('edits virtual-system services in the review without changing other fields', async () => {
@@ -1165,6 +1237,7 @@ describe('lifecycle review form', () => {
   })
 
   it('saves a completed human review and navigates to the next record', async () => {
+    const location = stubLocation()
     const fetch = vi.fn(async () => ({ ok: true, json: async () => ({ saved: true }) }))
     vi.stubGlobal('fetch', fetch)
     await render()
@@ -1202,6 +1275,7 @@ describe('lifecycle review form', () => {
         }),
       }),
     )
+    expect(location.assign).toHaveBeenCalledWith('/admin/lifecycle-review?site=site-1&step=2')
   })
 
   it('shows the end-of-site action and records an unchanged review', async () => {

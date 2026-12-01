@@ -32,7 +32,18 @@ vi.mock('@payloadcms/ui', () => ({
   Gutter: ({ children }: { children: React.ReactNode }) => createElement('div', null, children),
   Link: ({ children, href }: { children: React.ReactNode; href: string }) =>
     createElement('a', { href }, children),
-  ReactSelect: () => createElement('select', { 'aria-label': 'Device accounts', multiple: true }),
+  ReactSelect: ({
+    inputId,
+    options = [],
+  }: {
+    inputId?: string
+    options?: { label: string; value: string }[]
+  }) =>
+    createElement(
+      'select',
+      { id: inputId, 'aria-label': 'Device accounts', multiple: true },
+      options.map(({ label, value }) => createElement('option', { key: value, value }, label)),
+    ),
   SelectInput: ({
     label,
     options,
@@ -208,7 +219,11 @@ describe('site catalogue, hierarchy, and Purdue classification', () => {
       collection: 'asset-classes',
       data: { name: `Review class ${randomUUID()}`, assignmentPriority: 100 },
     })
-    let createdID = ''
+    const createdIDs: string[] = []
+    const secondTarget = await payload.create({
+      collection: 'asset-classes',
+      data: { name: `Second review class ${randomUUID()}`, assignmentPriority: 100 },
+    })
     try {
       const asset = await payload.create({
         collection: 'assets',
@@ -221,8 +236,8 @@ describe('site catalogue, hierarchy, and Purdue classification', () => {
           model: 'Drive+1',
         },
       })
-      createdID = asset.id
-      const send = async (user: User, updatedAt: string) => {
+      createdIDs.push(asset.id)
+      const send = async (user: User, assetID: string, updatedAt: string, targetID = target.id) => {
         const req = await createLocalReq(
           {
             user,
@@ -231,21 +246,24 @@ describe('site catalogue, hierarchy, and Purdue classification', () => {
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
                 updatedAt,
-                changes: { assetClass: target.id },
+                changes: { assetClass: targetID },
                 createRule: true,
               }),
             }) as never,
           },
           payload,
         )
-        req.routeParams = { id: asset.id }
+        req.routeParams = { id: assetID }
         return saveInventoryReview('assets')(req)
       }
-      await expect(send(writer, asset.updatedAt)).rejects.toThrow('Only administrators')
+      await expect(send(writer, asset.id, asset.updatedAt)).rejects.toThrow('Only administrators')
+      await expect(send(admin, asset.id, asset.updatedAt, source.docs[0].id)).rejects.toThrow(
+        'Select a new asset class',
+      )
       expect(
         (await payload.findByID({ collection: 'assets', id: asset.id, depth: 0 })).assetClass,
       ).toBe(source.docs[0].id)
-      await send(admin, asset.updatedAt)
+      await send(admin, asset.id, asset.updatedAt)
       const rule = (
         await payload.findByID({ collection: 'asset-classes', id: target.id })
       ).assignmentRules?.at(-1)
@@ -253,10 +271,59 @@ describe('site catalogue, hierarchy, and Purdue classification', () => {
         ['vendor', '^ACME \\(Test\\)$'],
         ['model', '^Drive\\+1$'],
       ])
-      await expect(send(admin, asset.updatedAt)).rejects.toThrow('changed. Reload')
+      const duplicate = await payload.create({
+        collection: 'assets',
+        data: {
+          name: `Duplicate rule ${randomUUID()}`,
+          site: plant.id,
+          assetClass: source.docs[0].id,
+          status: 'unknown',
+          vendor: 'ACME (Test)',
+          model: 'Drive+1',
+        },
+      })
+      createdIDs.push(duplicate.id)
+      await send(admin, duplicate.id, duplicate.updatedAt)
+      expect(
+        (await payload.findByID({ collection: 'asset-classes', id: target.id })).assignmentRules,
+      ).toHaveLength(1)
+      await expect(send(admin, asset.id, asset.updatedAt)).rejects.toThrow('changed. Reload')
+
+      const alreadyClassified = await payload.create({
+        collection: 'assets',
+        data: {
+          name: `Already classified ${randomUUID()}`,
+          site: plant.id,
+          assetClass: target.id,
+          status: 'unknown',
+          vendor: 'ACME (Test)',
+          model: 'Drive+1',
+        },
+      })
+      createdIDs.push(alreadyClassified.id)
+      await expect(
+        send(admin, alreadyClassified.id, alreadyClassified.updatedAt, secondTarget.id),
+      ).rejects.toThrow('empty or Other class')
+
+      const missingVendor = await payload.create({
+        collection: 'assets',
+        data: {
+          name: `Missing manufacturer ${randomUUID()}`,
+          site: plant.id,
+          assetClass: source.docs[0].id,
+          status: 'unknown',
+          model: 'Drive+1',
+        },
+      })
+      createdIDs.push(missingVendor.id)
+      await expect(
+        send(admin, missingVendor.id, missingVendor.updatedAt, secondTarget.id),
+      ).rejects.toThrow('manufacturer and model')
     } finally {
-      if (createdID) await payload.delete({ collection: 'assets', id: createdID })
+      for (const id of createdIDs)
+        await payload.delete({ collection: 'assets', id: id }).catch(() => {})
       await payload.delete({ collection: 'asset-classes', id: target.id })
+      await payload.delete({ collection: 'asset-classes', id: secondTarget.id })
     }
   })
 
@@ -431,6 +498,17 @@ describe('site catalogue, hierarchy, and Purdue classification', () => {
     const emptySite = await createChildSite(`Empty review ${randomUUID()}`)
     const child = await createChildSite(`Review child ${randomUUID()}`, 'area', site.id)
     const first = await createAsset('Review instrument A', site.id)
+    await payload.update({
+      collection: 'assets',
+      id: first.id,
+      overrideAccess: false,
+      user: admin,
+      data: {
+        deviceAccounts: 'Controller service\nOperator, Service reader',
+        protocols: ['profinet'],
+        supportedProtocols: 'profinet\nSite-specific protocol',
+      },
+    })
     const second = await createAsset('Review instrument B', site.id)
     for (let index = 0; index < 6; index++)
       await createAsset(`Review instrument ${index + 3}`, site.id)
@@ -476,6 +554,15 @@ describe('site catalogue, hierarchy, and Purdue classification', () => {
     )
     expect(writable).toContain('Save changes')
     expect(writable).toContain('Save review and next')
+    const protocolOptions =
+      writable.match(/<select id="review-supportedProtocols"[^>]*>([\s\S]*?)<\/select>/)?.[1] || ''
+    expect(protocolOptions.match(/value="profinet"/g)).toHaveLength(1)
+    expect(protocolOptions).toContain('Site-specific protocol')
+    const accountOptions =
+      writable.match(/<select id="review-deviceAccounts"[^>]*>([\s\S]*?)<\/select>/)?.[1] || ''
+    expect(accountOptions).toContain('Controller service')
+    expect(accountOptions).toContain('Operator')
+    expect(accountOptions).toContain('Service reader')
     const last = renderToStaticMarkup(
       await LifecycleReviewView({ ...props, searchParams: { site: site.id, step: '9' } } as never),
     )

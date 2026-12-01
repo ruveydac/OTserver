@@ -6,10 +6,12 @@ import {
   getPayload,
   handleEndpoints,
   type Payload,
+  type Where,
 } from 'payload'
 import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { findChangeConflicts } from '@/application/changeScope'
+import { Changes } from '@/collections/Changes'
 import { ensureAdminRole } from '@/collections/UserRoles'
 import ChangeSettingNotice from '@/components/Changes/ChangeSettingNotice'
 import type { Change, Site, User } from '@/payload-types'
@@ -54,7 +56,10 @@ async function siteRole(
   return account(name, role.id)
 }
 
-const draft = (data: Partial<Pick<Change, 'site' | 'assets' | 'assignee'>> = {}, user = writer) =>
+const draft = (
+  data: Partial<Pick<Change, 'site' | 'assets' | 'assignee' | 'status'>> = {},
+  user = writer,
+) =>
   payload.create({
     collection: 'changes',
     overrideAccess: false,
@@ -175,6 +180,60 @@ describe('production changes', () => {
     expect(permissions.create).toBe(true)
   })
 
+  it('limits change site and asset choices to the writable site scope', async () => {
+    const req = await createLocalReq({ user: writer }, payload)
+    const fieldFilter = async (name: string, args: Record<string, unknown>) => {
+      const field = Changes.fields.find(
+        (candidate) => 'name' in candidate && candidate.name === name,
+      )
+      if (!field || !('filterOptions' in field) || typeof field.filterOptions !== 'function')
+        throw new Error(`Missing ${name} filter`)
+      return field.filterOptions(args as never)
+    }
+
+    const siteWhere = (await fieldFilter('site', { req })) as Where
+    const sites = await payload.find({
+      collection: 'sites',
+      depth: 0,
+      pagination: false,
+      overrideAccess: false,
+      user: writer,
+      where: siteWhere,
+    })
+    expect(sites.docs.map(({ id }) => id)).toEqual(
+      expect.arrayContaining([line.id, cell.id, sibling.id]),
+    )
+    expect(sites.docs.map(({ id }) => id)).not.toContain(plant.id)
+    const adminWhere = (await fieldFilter('site', {
+      req: await createLocalReq({ user: admin }, payload),
+    })) as Where
+    const adminSites = await payload.find({
+      collection: 'sites',
+      depth: 0,
+      pagination: false,
+      overrideAccess: false,
+      user: admin,
+      where: adminWhere,
+    })
+    expect(adminSites.docs.map(({ id }) => id)).toContain(line.id)
+
+    expect(await fieldFilter('assets', { req, siblingData: {} })).toBe(false)
+    const assetWhere = (await fieldFilter('assets', {
+      req,
+      siblingData: { site: { id: cell.id } },
+    })) as Where
+    const scopedAssets = await payload.find({
+      collection: 'assets',
+      depth: 0,
+      pagination: false,
+      overrideAccess: false,
+      user: writer,
+      where: assetWhere,
+    })
+    expect(scopedAssets.docs.map(({ id }) => id)).toContain(asset)
+    expect(scopedAssets.docs.map(({ id }) => id)).not.toContain(otherAsset)
+  })
+
   it('shows active-change counts only to administrators', async () => {
     const req = await createLocalReq({ user: admin }, payload)
     const notice = async () => renderToStaticMarkup(await ChangeSettingNotice({ req }))
@@ -242,6 +301,110 @@ describe('production changes', () => {
     expect(entries.every((entry: object) => Object.keys(entry).length === 2)).toBe(true)
   })
 
+  it('rejects malformed, unauthorized, and non-production assignee lookups', async () => {
+    const lookup = async (user: Principal, site: string) => {
+      const token = (
+        await payload.login({ collection: 'users', data: { email: user.email, password } })
+      ).token
+      return handleEndpoints({
+        config,
+        request: new Request(
+          `http://localhost/api/changes/assignees?site=${encodeURIComponent(site)}`,
+          { headers: { Authorization: `JWT ${token}` } },
+        ),
+      })
+    }
+
+    expect((await lookup(writer, 'not-a-site-id')).status).toBe(400)
+    expect((await lookup(reader, line.id)).status).toBe(403)
+    expect((await lookup(admin, plant.id)).status).toBe(400)
+  })
+
+  it('rejects stale input, invalid transitions, incomplete plans, and unapproved closeout', async () => {
+    const change = await draft()
+    await expect(
+      payload.update({
+        collection: 'changes',
+        id: change.id,
+        user: writer,
+        overrideAccess: false,
+        data: { title: 'Missing revision' },
+      }),
+    ).rejects.toThrow('revision is required')
+    await expect(draft({ status: 'review' })).rejects.toThrow('start in Draft')
+    await expect(edit(change, { status: 'in-progress' })).rejects.toThrow(
+      'status allowed from the current stage',
+    )
+    await expect(edit(change, { title: '   ' })).rejects.toThrow('title and reason')
+    await expect(
+      edit(change, { plannedStart: '2026-12-10', plannedEnd: '2026-12-09' }),
+    ).rejects.toThrow('Planned end must be after planned start')
+    await expect(draft({ assets: ['not-an-object-id'] })).rejects.toThrow('Select valid assets')
+    await expect(edit(change, { assignee: 'not-a-user-id' })).rejects.toThrow(
+      'Select an eligible assignee',
+    )
+    await expect(
+      payload.update({
+        collection: 'changes',
+        id: change.id,
+        user: writer,
+        overrideAccess: true,
+        data: { revision: change.revision, site: cell.id },
+      }),
+    ).rejects.toThrow('production site is fixed')
+
+    const incomplete = await draft({ assignee: writer.id })
+    await expect(edit(incomplete, { status: 'review' })).rejects.toThrow('Complete the risk')
+    const submitted = await edit(await draft(), plan())
+    await expect(
+      edit(submitted, { status: 'scheduled', impact: 'Change the approved plan.' }),
+    ).rejects.toThrow('Save plan edits in Draft')
+
+    const future = await edit(await draft(), {
+      ...plan(),
+      plannedStart: new Date(Date.now() + 10 * 60_000).toISOString(),
+      plannedEnd: new Date(Date.now() + 40 * 60_000).toISOString(),
+    })
+    const approvedFuture = await edit(future, { status: 'scheduled' }, approver)
+    await expect(edit(approvedFuture, { status: 'in-progress' })).rejects.toThrow(
+      'Wait until the approved maintenance window starts',
+    )
+    await edit(
+      approvedFuture,
+      { status: 'draft', returnReason: 'The maintenance window was postponed.' },
+      approver,
+    )
+
+    const assignedToCellWriter = await edit(await draft({ site: cell.id }), {
+      ...plan(),
+      assignee: cellWriter.id,
+    })
+    const approved = await edit(assignedToCellWriter, { status: 'scheduled' }, approver)
+    const started = await edit(approved, { status: 'in-progress' }, cellWriter)
+    await expect(
+      edit(
+        started,
+        {
+          status: 'closed',
+          outcome: 'successful',
+          verificationResult: 'Verified by the operator.',
+          actualDowntimeMinutes: 0,
+        },
+        writer,
+      ),
+    ).rejects.toThrow('Only the assignee or a site approver can close work')
+    await edit(
+      started,
+      {
+        status: 'closed',
+        outcome: 'successful',
+        verificationResult: 'Verified by the assigned operator.',
+        actualDowntimeMinutes: 0,
+      },
+      cellWriter,
+    )
+  })
+
   it('requires independent approval, reapproves edited plans, and preserves closure history', async () => {
     const change = await draft({ assets: [asset] })
     await expect(edit(change, { status: 'review' })).rejects.toThrow('Select an assignee')
@@ -271,6 +434,15 @@ describe('production changes', () => {
     })
     expect(closed).toMatchObject({ outcome: 'successful', closedBy: writer.id })
     await expect(edit(closed, { title: 'Rewrite history' }, admin)).rejects.toThrow()
+    await expect(
+      payload.update({
+        collection: 'changes',
+        id: closed.id,
+        user: admin,
+        overrideAccess: true,
+        data: { revision: closed.revision, title: 'Rewrite closed history' },
+      }),
+    ).rejects.toThrow('Closed and cancelled changes are read-only')
     const events = await payload.find({
       collection: 'audit-logs',
       overrideAccess: false,
