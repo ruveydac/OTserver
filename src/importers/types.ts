@@ -60,6 +60,7 @@ export const importedProtocols = [
   'http',
   'https',
   'iec61850',
+  'lldp',
   'modbus-tcp',
   'netbios',
   'niagara-fox',
@@ -67,6 +68,8 @@ export const importedProtocols = [
   'opc-ua',
   'other',
   'profinet',
+  'profinet-pnio',
+  'smb',
   's7',
 ] as const
 
