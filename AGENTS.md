@@ -661,6 +661,7 @@ origin policy separate from this home-network development exception.
 - Use the antislop skill in during mode for every task. Do not ask the user to choose a mode; apply
   the core filter and any relevant specialized skill.
 - Preserve existing user work in a dirty tree and avoid unrelated cleanup.
+- Never push commits or branches to a remote; the user performs all pushes.
 - Prefer existing helpers and standard-library behavior over new abstractions or dependencies.
 - Fix invariants at their shared boundary rather than patching individual callers.
 - Keep admin UI components free of server functions and other non-serializable Payload/Next objects.
