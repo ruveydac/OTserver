@@ -612,12 +612,15 @@ export interface Asset {
         | 'http'
         | 'https'
         | 'iec61850'
+        | 'lldp'
         | 'modbus-tcp'
         | 'netbios'
         | 'niagara-fox'
         | 'omron-fins'
         | 'profinet'
+        | 'profinet-pnio'
         | 'opc-ua'
+        | 'smb'
         | 's7'
         | 'other'
       )[]
@@ -736,12 +739,15 @@ export interface VirtualSystem {
         | 'http'
         | 'https'
         | 'iec61850'
+        | 'lldp'
         | 'modbus-tcp'
         | 'netbios'
         | 'niagara-fox'
         | 'omron-fins'
         | 'profinet'
+        | 'profinet-pnio'
         | 'opc-ua'
+        | 'smb'
         | 's7'
         | 'other'
       )[]
@@ -1594,6 +1600,7 @@ export interface AssetVulnerabilityReview {
     | number
     | boolean
     | null;
+  change?: (string | null) | Change;
   updatedAt: string;
   createdAt: string;
 }
@@ -2887,6 +2894,7 @@ export interface AssetVulnerabilityReviewsSelect<T extends boolean = true> {
   reviewerID?: T;
   reviewerName?: T;
   evidence?: T;
+  change?: T;
   updatedAt?: T;
   createdAt?: T;
 }

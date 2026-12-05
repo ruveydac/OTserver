@@ -2,6 +2,7 @@ import Link from 'next/link'
 import type { DocumentViewServerProps } from 'payload'
 
 import { getAuthorization } from '@/access/authorization'
+import { writableChangeSiteForAsset } from '@/application/changeScope'
 import { formatDateTime } from '@/components/labels'
 import AssetVulnerabilityReviewActions from '@/components/AssetVulnerabilityReviewActions'
 import { idOf } from '@/identity/access'
@@ -41,6 +42,12 @@ const AssetVulnerabilitiesView = async (props: DocumentViewServerProps) => {
     (page - 1) * VULNERABILITY_PAGE_SIZE,
     page * VULNERABILITY_PAGE_SIZE,
   )
+  const changeSite =
+    canReview &&
+    (visible.some((finding) => finding.status === 'confirmed') ||
+      resolved.some((item) => item.change))
+      ? await writableChangeSiteForAsset(request, idOf(asset.site))
+      : undefined
   const cves = [
     ...new Set([...visible.map(({ match }) => match.cve), ...resolved.map(({ cve }) => cve)]),
   ]
@@ -215,7 +222,15 @@ const AssetVulnerabilitiesView = async (props: DocumentViewServerProps) => {
                         cve={match.cve}
                         revision={finding.revision}
                         status={finding.status}
+                        canCreateChange={Boolean(changeSite && !finding.change)}
                       />
+                    ) : null}
+                    {changeSite && finding.change ? (
+                      <p>
+                        <Link href={`${adminRoute}/collections/changes/${finding.change}`}>
+                          View linked change for {match.cve}
+                        </Link>
+                      </p>
                     ) : null}
                   </li>
                 )
@@ -272,6 +287,13 @@ const AssetVulnerabilitiesView = async (props: DocumentViewServerProps) => {
                         revision={item.revision}
                         status="resolved"
                       />
+                    ) : null}
+                    {changeSite && item.change ? (
+                      <p>
+                        <Link href={`${adminRoute}/collections/changes/${item.change}`}>
+                          View linked change for {item.cve}
+                        </Link>
+                      </p>
                     ) : null}
                   </li>
                 )

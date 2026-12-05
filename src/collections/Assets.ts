@@ -27,6 +27,11 @@ import { assignAssetTagsBeforeChange } from '../tags/assign'
 import { bulkManualAssetTags } from '../tags/actions'
 import { inventoryFields } from './inventoryFields'
 import { exportInventoryCSV } from './InventoryExport'
+import { exportVulnerabilitiesCSV } from './VulnerabilityExport'
+import {
+  exportVulnerabilityAuditCSV,
+  exportVulnerabilityManagementCSV,
+} from './VulnerabilityReports'
 import { confirmAssetClass } from './confirmAssetClass'
 import { saveInventoryReview } from './saveInventoryReview'
 
@@ -124,6 +129,17 @@ export const Assets: CollectionConfig = {
       path: '/export-csv',
     },
     { handler: exportInventoryCSV, method: 'get', path: '/export-inventory-csv' },
+    { handler: exportVulnerabilitiesCSV, method: 'get', path: '/export-vulnerabilities-csv' },
+    {
+      handler: exportVulnerabilityManagementCSV,
+      method: 'get',
+      path: '/export-vulnerability-management-csv',
+    },
+    {
+      handler: exportVulnerabilityAuditCSV,
+      method: 'get',
+      path: '/export-vulnerability-audit-csv',
+    },
   ],
   fields: [
     {
@@ -429,12 +445,15 @@ export const Assets: CollectionConfig = {
         { label: 'HTTP', value: 'http' },
         { label: 'HTTPS', value: 'https' },
         { label: 'IEC 61850', value: 'iec61850' },
+        { label: 'LLDP', value: 'lldp' },
         { label: 'Modbus TCP', value: 'modbus-tcp' },
         { label: 'NetBIOS', value: 'netbios' },
         { label: 'Niagara Fox', value: 'niagara-fox' },
         { label: 'Omron FINS', value: 'omron-fins' },
         { label: 'PROFINET', value: 'profinet' },
+        { label: 'PROFINET PNIO', value: 'profinet-pnio' },
         { label: 'OPC UA', value: 'opc-ua' },
+        { label: 'SMB', value: 'smb' },
         { label: 'S7', value: 's7' },
         { label: 'Other', value: 'other' },
       ],

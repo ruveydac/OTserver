@@ -38,6 +38,7 @@ import { default as default_0327931e5edb839f4d8125d26200464e } from '@/component
 import { default as default_eddf1deaacd8f05937bcbd481f19394a } from '@/components/PurdueView'
 import { default as default_2e32644c41c953a9ffcdcd1a1c0decb9 } from '@/components/InventoryQualityView'
 import { default as default_be43cc0051464c27e12e9bce56fcb6be } from '@/components/LifecycleReviewView'
+import { default as default_aa003d33c6e06d4dbc3638f4ed98639f } from '@/components/ReportsView'
 import { default as default_10de5814a66cadb96e2a15909b461a8f } from '@/components/TopologyView'
 import { default as default_a625382a3e6c10d385fca20fc0376c7e } from '@/components/OtterManagementView'
 import { CollectionCards as CollectionCards_f9c02e79a4aed9a3924487c0cd4cafb1 } from '@payloadcms/next/rsc'
@@ -84,6 +85,7 @@ export const importMap = {
   '@/components/PurdueView#default': default_eddf1deaacd8f05937bcbd481f19394a,
   '@/components/InventoryQualityView#default': default_2e32644c41c953a9ffcdcd1a1c0decb9,
   '@/components/LifecycleReviewView#default': default_be43cc0051464c27e12e9bce56fcb6be,
+  '@/components/ReportsView#default': default_aa003d33c6e06d4dbc3638f4ed98639f,
   '@/components/TopologyView#default': default_10de5814a66cadb96e2a15909b461a8f,
   '@/components/OtterManagementView#default': default_a625382a3e6c10d385fca20fc0376c7e,
   '@payloadcms/next/rsc#CollectionCards': CollectionCards_f9c02e79a4aed9a3924487c0cd4cafb1,

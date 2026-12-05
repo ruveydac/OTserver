@@ -106,6 +106,27 @@ Signed-in users can open **API documentation** from the admin navigation for aut
 examples, inventory endpoints, and a downloadable OpenAPI specification. The reference stays on
 the OTserver host and is not available to unauthenticated visitors.
 
+Open **Reports** to download asset, vulnerability, management summary, vulnerability audit, or
+CISA inventory CSVs for sites you can read.
+The vulnerability report includes asset ownership, location, installed versions, current network
+services, connected product references, advisory URLs, and CISA required actions and due dates
+when available. Filter **Open finding** to focus on unconfirmed and confirmed unresolved findings;
+dismissed and resolved decisions remain in the export. Confirmed findings that no longer match
+remain open until a person resolves them. Missing evidence is reported as unable to reassess.
+Published releases and affected-version limits are not verified fixes; use the vendor advisory
+to select a remediation. Nested records use JSON cells, and missing values stay empty.
+The management summary groups current unconfirmed, confirmed, resolved, and dismissed finding counts
+by CVE, matched product, and affected-version criteria. Unconfirmed counts depend on the available
+vulnerability catalog. The vulnerability audit
+CSV exports chronological review decisions, actors, site snapshots, and linked Change IDs. The
+Change record's own history holds the plan, approval, and completion details. Neither CSV certifies
+that a device was remediated. Under **Settings > Application settings**, enable change management
+to allow site writers to create a draft Change from a confirmed finding on a production line or
+cell. The Change remains linked after the register is disabled; it cannot be edited until enabled
+again. Closing a Change does not automatically resolve its finding; a user must explicitly review
+and resolve the vulnerability. CSV downloads also work via `GET /api/assets/export-vulnerability-management-csv` and
+`GET /api/assets/export-vulnerability-audit-csv` with normal user authentication and site scope.
+
 MCP is off by default. An administrator can enable it under **Settings > Application settings >
 Enable MCP access**, then create a key under **Settings > MCP keys** for a selected user and allow
 **Find** for assets and/or sites on that key. Connect an MCP client to `https://<your-host>/api/mcp`

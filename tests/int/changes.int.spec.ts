@@ -12,6 +12,11 @@ import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { findChangeConflicts } from '@/application/changeScope'
 import { Changes } from '@/collections/Changes'
+import {
+  loadAssetVulnerabilityReviews,
+  performVulnerabilityReview,
+} from '@/vulnerabilities/reviews'
+import { exportVulnerabilityAuditCSV } from '@/collections/VulnerabilityReports'
 import { ensureAdminRole } from '@/collections/UserRoles'
 import ChangeSettingNotice from '@/components/Changes/ChangeSettingNotice'
 import type { Change, Site, User } from '@/payload-types'
@@ -171,6 +176,99 @@ afterAll(async () => {
 })
 
 describe('production changes', () => {
+  it('creates one scoped draft Change for a confirmed finding, only while enabled', async () => {
+    const cve = 'CVE-2099-8765'
+    const review = await payload.create({
+      collection: 'asset-vulnerability-reviews',
+      data: {
+        asset,
+        site: cell.id,
+        cve,
+        status: 'confirmed',
+        revision: 1,
+        decidedAt: new Date().toISOString(),
+        reviewerID: writer.id,
+        evidence: {
+          match: {
+            cve,
+            matchedVendor: 'Vendor',
+            matchedProduct: 'PLC',
+            version: '1.0',
+            versionEvidence: 'firmware version',
+            constraint: '< 2.0',
+          },
+        },
+      },
+    })
+    const req = (user = writer) => createLocalReq({ user }, payload)
+    const act = (revision: number, user = writer) =>
+      req(user).then((request) =>
+        performVulnerabilityReview(asset, { cve, action: 'create-change', revision }, request),
+      )
+    try {
+      await expect(act(1, reader)).rejects.toMatchObject({ status: 403 })
+      await setEnabled(false)
+      await expect(act(1)).rejects.toMatchObject({ status: 403 })
+      await setEnabled(true)
+      await expect(act(0)).rejects.toMatchObject({ status: 409 })
+      const saved = await act(1)
+      expect(saved.revision).toBe(2)
+      const linked = await payload.findByID({ collection: 'changes', id: String(saved.change) })
+      expect(linked).toMatchObject({
+        site: cell.id,
+        status: 'draft',
+        assets: [asset],
+      })
+      expect((await act(2)).change).toBe(saved.change)
+      const resolved = await req().then((request) =>
+        performVulnerabilityReview(asset, { cve, action: 'resolve', revision: 2 }, request),
+      )
+      expect(resolved).toMatchObject({ change: saved.change, revision: 3, status: 'resolved' })
+      await expect(
+        req().then((request) =>
+          performVulnerabilityReview(asset, { cve, action: 'create-change', revision: 3 }, request),
+        ),
+      ).rejects.toMatchObject({ status: 409 })
+      const assetRecord = await payload.findByID({
+        collection: 'assets',
+        id: asset,
+        depth: 0,
+        overrideAccess: true,
+      })
+      const resolvedReviews = await loadAssetVulnerabilityReviews(payload, assetRecord, {
+        req: await req(),
+      })
+      expect(resolvedReviews.resolved).toContainEqual(
+        expect.objectContaining({ cve, change: String(saved.change) }),
+      )
+      const reopened = await req().then((request) =>
+        performVulnerabilityReview(asset, { cve, action: 'reopen', revision: 3 }, request),
+      )
+      expect(reopened).toMatchObject({ change: saved.change, revision: 4, status: 'confirmed' })
+      const confirmedReviews = await loadAssetVulnerabilityReviews(payload, assetRecord, {
+        req: await req(),
+      })
+      expect(confirmedReviews.findings).toContainEqual(
+        expect.objectContaining({
+          match: expect.objectContaining({ cve }),
+          change: String(saved.change),
+        }),
+      )
+      const matches = await payload.find({
+        collection: 'changes',
+        where: { id: { equals: String(saved.change) } },
+      })
+      expect(matches.totalDocs).toBe(1)
+      const audit = await exportVulnerabilityAuditCSV(await req())
+      expect(await audit.text()).toContain('create-change')
+      expect(
+        await payload.findByID({ collection: 'asset-vulnerability-reviews', id: review.id }),
+      ).toMatchObject({ change: linked.id })
+    } finally {
+      await setEnabled(true)
+    }
+  })
+
   it('lets a site writer open the native create form before selecting its site', async () => {
     const permissions = await docAccessOperation({
       collection: payload.collections.changes,

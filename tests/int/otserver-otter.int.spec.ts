@@ -970,7 +970,7 @@ describe('OTserver Otter importer', () => {
         softwareRevision: 'V1.2.3',
       },
       mergeFields: {
-        protocols: ['profinet'],
+        protocols: ['profinet', 'profinet-pnio'],
         firmwareVersion: 'V1.2.3',
         vendor: 'Chengdu Zongheng Intelligence Control Technology Co., Ltd.',
       },
@@ -1004,6 +1004,38 @@ describe('OTserver Otter importer', () => {
     expect(moduleAsset.observations?.[0]?.raw).toMatchObject({
       pnioRecords: [{ api: 7, slot: 3, subslot: 1 }],
     })
+  })
+
+  it('keeps placeholder names as evidence without merging them into asset names', () => {
+    const file = mutableExport(randomMAC(), randomMAC())
+    file.devices[0].observations![2].fields!.protocols = ['profinet', 'profinet-pnio']
+    file.devices[0].observations!.push({
+      source: 'snmp',
+      observedAt: '2026-08-10T10:00:28Z',
+      fields: { name: 'sysName Not Set' },
+      raw: {},
+      warnings: [],
+    })
+    file.devices[1].observations = [
+      {
+        source: 'lldp',
+        observedAt: '2026-08-10T10:00:29Z',
+        fields: { name: 'sysName Not Set', protocols: ['lldp'] },
+        raw: {},
+        warnings: [],
+      },
+    ]
+
+    const [named, unnamed] = parseOTserverOtter(JSON.stringify(file)).assets
+    expect(named.name).toBe('LAB-ASSET-1')
+    expect(named.observations?.at(-1)).toMatchObject({
+      fields: { name: 'sysName Not Set' },
+      mergeFields: { macAddress: named.macAddress },
+    })
+    expect(named.observations?.at(-1)?.mergeFields).not.toHaveProperty('name')
+    expect(named.observations?.[2].mergeFields?.protocols).toEqual(['profinet', 'profinet-pnio'])
+    expect(unnamed.name).toBe(file.devices[1].macAddress)
+    expect(unnamed.observations?.[0].mergeFields?.protocols).toEqual(['lldp'])
   })
 
   it('validates identities, observations, links, and untrusted field types', () => {
@@ -1149,6 +1181,31 @@ describe('OTserver Otter importer', () => {
       })
       siteID = site.id
       const file = exportFile(localMAC, remoteMAC)
+      file.devices[0].observations[2].fields.protocols = ['profinet', 'profinet-pnio']
+      const mutable = file as unknown as MutableExport
+      mutable.devices[0].observations!.push(
+        {
+          source: 'os-fingerprint',
+          observedAt: '2026-08-10T10:00:27Z',
+          fields: { protocols: ['smb'] },
+          raw: { protocol: 'smb' },
+          warnings: [],
+        },
+        {
+          source: 'snmp',
+          observedAt: '2026-08-10T10:00:27Z',
+          fields: { name: 'sysName Not Set' },
+          raw: {},
+          warnings: [],
+        },
+      )
+      mutable.devices[1].observations!.push({
+        source: 'lldp',
+        observedAt: '2026-08-10T10:00:30Z',
+        fields: { protocols: ['lldp'] },
+        raw: {},
+        warnings: [],
+      })
       const data = Buffer.from(JSON.stringify(file))
       const imported = await payload.create({
         collection: 'asset-imports',
@@ -1165,7 +1222,7 @@ describe('OTserver Otter importer', () => {
       importID = imported.id
       expect(imported).toMatchObject({
         createdAssets: 2,
-        scanMetadata: { scan: file.scan, scanner: file.scanner },
+        scanMetadata: { scan: file.scan, scanner: file.scanner, diagnosticCount: 2 },
         skippedAssets: 1,
         sourceVersion: '0.2.0',
         status: 'completed',
@@ -1200,7 +1257,17 @@ describe('OTserver Otter importer', () => {
         networkMask: '255.255.255.0',
         operatingSystem: 'Embedded Linux',
         osAccuracy: 60,
-        protocols: ['other', 'netbios', 'profinet', 'niagara-fox', 'opc-ua', 'dnp3', 'iec61850'],
+        protocols: [
+          'other',
+          'netbios',
+          'profinet',
+          'profinet-pnio',
+          'niagara-fox',
+          'opc-ua',
+          'dnp3',
+          'iec61850',
+          'smb',
+        ],
         serialNumber: 'OPCLAB0001',
         status: 'online',
         vendor: 'Siemens AG',
@@ -1208,6 +1275,7 @@ describe('OTserver Otter importer', () => {
       expect(assets.docs.find(({ macAddress }) => macAddress === remoteMAC)?.protocols).toEqual([
         's7',
         'ethernet-ip',
+        'lldp',
       ])
       const endpoints = await payload.find({
         collection: 'network-endpoints',
@@ -1253,7 +1321,10 @@ describe('OTserver Otter importer', () => {
         pagination: false,
         where: { import: { equals: importID } },
       })
-      expect(observations.docs).toHaveLength(8)
+      expect(observations.docs).toHaveLength(11)
+      expect(observations.docs.find(({ source }) => source === 'snmp')?.fields).toMatchObject({
+        name: 'sysName Not Set',
+      })
       expect(observations.docs.find(({ source }) => source === 'arp')).toMatchObject({
         fields: {
           description: 'ARP description',

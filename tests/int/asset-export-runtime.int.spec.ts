@@ -16,7 +16,9 @@ describe('asset export runtime boundaries', () => {
         assetPages++
         return { docs: assetPages % 2 ? assets : [] }
       }
-      if (collection === 'sites') return { docs: [{ id: 'site-1', name: 'Plant' }] }
+      if (collection === 'sites')
+        return { docs: [{ id: 'site-1', name: 'Plant', path: 'Region / Plant' }] }
+      if (collection !== 'network-endpoints') return { docs: [] }
       endpointPages++
       return {
         docs:

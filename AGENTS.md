@@ -491,6 +491,25 @@ nested queries must continue to fail with a clear HTTP 400 error.
 The signed-in admin header previews at most three assets through the normal site-scoped Assets
 read, suggests fields from `assetSearchFields`, and submits the same `search` to the Assets list.
 
+## Reports
+
+- Asset and vulnerability CSVs share `src/reports/assets.ts` for all recorded asset fields,
+  readable site/class/custom-field labels, current endpoints, services, module installations,
+  and current-revision connected catalog details with attribution. Keep reads site-scoped and paged.
+- Vulnerability reports retain all catalog fields and review snapshots, distinguish open findings
+  from dismissed/resolved history, and reuse the detail view's confirmed-finding reassessment.
+  Include advisory URLs and CISA required actions/due dates. Never infer a fixed version from an
+  affected-version boundary or a published release. Missing remediation data stays empty.
+- Management CSV counts current decisions per asset/CVE and groups by CVE, matched vendor/product,
+  and affected-version criteria without promising one shared fix. Audit CSV exports the immutable
+  site-scoped review decision timeline and linked Change IDs, including legacy transitions whose
+  custom audit entries omitted their unchanged CVE. A confirmed finding may create one draft Change
+  only while change management is enabled and its production line/cell is writable. Keep that link
+  across review transitions, preserve Change approval and closeout as a separate workflow, and do
+  not invent remediation guidance beyond imported vulnerability feeds.
+- Reports use Payload controls and theme tokens. The CISA report includes accessible active physical
+  assets and virtual systems through the existing inventory export.
+
 ## Generated Files
 
 - Do not hand-edit `src/payload-types.ts`; run `pnpm generate:types` after collection schema changes.
@@ -642,6 +661,7 @@ origin policy separate from this home-network development exception.
 - Use the antislop skill in during mode for every task. Do not ask the user to choose a mode; apply
   the core filter and any relevant specialized skill.
 - Preserve existing user work in a dirty tree and avoid unrelated cleanup.
+- Never push commits or branches to a remote; the user performs all pushes.
 - Prefer existing helpers and standard-library behavior over new abstractions or dependencies.
 - Fix invariants at their shared boundary rather than patching individual callers.
 - Keep admin UI components free of server functions and other non-serializable Payload/Next objects.
