@@ -27,6 +27,7 @@ import { assignAssetTagsBeforeChange } from '../tags/assign'
 import { bulkManualAssetTags } from '../tags/actions'
 import { inventoryFields } from './inventoryFields'
 import { exportInventoryCSV } from './InventoryExport'
+import { exportVulnerabilitiesCSV } from './VulnerabilityExport'
 import { confirmAssetClass } from './confirmAssetClass'
 import { saveInventoryReview } from './saveInventoryReview'
 
@@ -124,6 +125,7 @@ export const Assets: CollectionConfig = {
       path: '/export-csv',
     },
     { handler: exportInventoryCSV, method: 'get', path: '/export-inventory-csv' },
+    { handler: exportVulnerabilitiesCSV, method: 'get', path: '/export-vulnerabilities-csv' },
   ],
   fields: [
     {

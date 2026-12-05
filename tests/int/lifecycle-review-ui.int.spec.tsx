@@ -1231,6 +1231,10 @@ describe('lifecycle review form', () => {
       '/admin/lifecycle-review',
     )
     expect(container.querySelector('.nav__link-indicator')).not.toBeNull()
+    expect(container.querySelector('a[href="/admin/reports"]')?.textContent).toBe('Reports')
+    navigation.pathname = '/admin/reports'
+    await act(async () => root.render(<LifecycleReviewNavLink />))
+    expect(container.querySelector('a[href="/admin/reports"] .nav__link-indicator')).not.toBeNull()
     navigation.pathname = '/admin/assets'
     await act(async () => root.render(<LifecycleReviewNavLink />))
     expect(container.querySelector('.nav__link-indicator')).toBeNull()

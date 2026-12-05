@@ -15,6 +15,7 @@ import {
 import { hideFromNonAdmins } from '../../src/access/authorization'
 import { ensureAssetClass } from '../../src/collections/AssetClasses'
 import { exportAssetsCSV } from '../../src/collections/AssetExport'
+import { exportVulnerabilitiesCSV } from '../../src/collections/VulnerabilityExport'
 import { filterSiteParents, Sites } from '../../src/collections/Sites'
 import { ensureAdminRole } from '../../src/collections/UserRoles'
 import { buildSiteTree } from '../../src/components/SiteTreeView'
@@ -696,6 +697,7 @@ describe('asset CRUD', () => {
 
   it('exports selected assets as CSV within the reader site scope', async () => {
     const assetMACs: string[] = []
+    const reviewIDs: string[] = []
     const roleIDs: string[] = []
     const siteIDs: string[] = []
     const userIDs: string[] = []
@@ -784,6 +786,23 @@ describe('asset CRUD', () => {
           status: 'unknown',
         },
       })
+      const cve = 'CVE-2099-8765'
+      for (const asset of [allowedAsset, otherAsset]) {
+        const review = await payload.create({
+          collection: 'asset-vulnerability-reviews',
+          data: {
+            asset: asset.id,
+            site: typeof asset.site === 'string' ? asset.site : asset.site.id,
+            cve,
+            status: 'resolved',
+            revision: 1,
+            decidedAt: new Date().toISOString(),
+            reviewerID: admin.id,
+            evidence: { match: { cve, constraint: '< 2.0' } },
+          },
+        })
+        reviewIDs.push(review.id)
+      }
 
       const login = await payload.login({
         collection: 'users',
@@ -799,6 +818,21 @@ describe('asset CRUD', () => {
       expect(csv).not.toContain(`"Exported PLC, with ""quotes""",${allowedSite.id},`)
       expect(csv).toContain('"line one\nline two"')
       expect(csv).not.toContain(otherAsset.macAddress)
+      const vulnerabilityRequest = new Request(
+        'http://localhost/api/assets/export-vulnerabilities-csv',
+        { headers: { Authorization: `JWT ${login.token}` } },
+      )
+      const vulnerabilityCSV = await (
+        await exportVulnerabilitiesCSV(
+          await createPayloadRequest({ config: payload.config, request: vulnerabilityRequest }),
+        )
+      ).text()
+      expect(vulnerabilityCSV).toContain(allowedAsset.id)
+      expect(vulnerabilityCSV).toContain(
+        `http://localhost/admin/collections/assets/${allowedAsset.id}`,
+      )
+      expect(vulnerabilityCSV).toContain(cve)
+      expect(vulnerabilityCSV).not.toContain(otherAsset.id)
 
       const adminLogin = await payload.login({
         collection: 'users',
@@ -815,6 +849,8 @@ describe('asset CRUD', () => {
       const anonymousCSV = await exportCSV(undefined, [allowedAsset.id, otherAsset.id])
       expect(anonymousCSV.trim()).toBe('id')
     } finally {
+      for (const id of reviewIDs)
+        await payload.delete({ collection: 'asset-vulnerability-reviews', id })
       const assets = await payload.find({
         collection: 'assets',
         depth: 0,

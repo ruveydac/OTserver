@@ -19,6 +19,10 @@ const LifecycleReviewNavLink = () => {
         {pathname === href && <div className="nav__link-indicator" />}
         <span className="nav__link-label">Lifecycle review</span>
       </Link>
+      <Link className="nav__link" href={`${admin}/reports`} prefetch={false}>
+        {pathname === `${admin}/reports` && <div className="nav__link-indicator" />}
+        <span className="nav__link-label">Reports</span>
+      </Link>
     </NavGroup>
   )
 }

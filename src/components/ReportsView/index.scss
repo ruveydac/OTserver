@@ -1,0 +1,11 @@
+.reports {
+  section {
+    margin-block: 2rem;
+  }
+
+  &__download {
+    align-items: center;
+    display: inline-flex;
+    min-height: 44px;
+  }
+}

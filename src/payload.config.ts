@@ -184,6 +184,10 @@ export default buildConfig({
           Component: '@/components/LifecycleReviewView',
           path: '/lifecycle-review',
         },
+        reports: {
+          Component: '@/components/ReportsView',
+          path: '/reports',
+        },
         custom: {
           Component: '@/components/TopologyView',
           path: '/topology',
