@@ -1600,6 +1600,7 @@ export interface AssetVulnerabilityReview {
     | number
     | boolean
     | null;
+  change?: (string | null) | Change;
   updatedAt: string;
   createdAt: string;
 }
@@ -2893,6 +2894,7 @@ export interface AssetVulnerabilityReviewsSelect<T extends boolean = true> {
   reviewerID?: T;
   reviewerName?: T;
   evidence?: T;
+  change?: T;
   updatedAt?: T;
   createdAt?: T;
 }

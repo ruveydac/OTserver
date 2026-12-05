@@ -491,6 +491,25 @@ nested queries must continue to fail with a clear HTTP 400 error.
 The signed-in admin header previews at most three assets through the normal site-scoped Assets
 read, suggests fields from `assetSearchFields`, and submits the same `search` to the Assets list.
 
+## Reports
+
+- Asset and vulnerability CSVs share `src/reports/assets.ts` for all recorded asset fields,
+  readable site/class/custom-field labels, current endpoints, services, module installations,
+  and current-revision connected catalog details with attribution. Keep reads site-scoped and paged.
+- Vulnerability reports retain all catalog fields and review snapshots, distinguish open findings
+  from dismissed/resolved history, and reuse the detail view's confirmed-finding reassessment.
+  Include advisory URLs and CISA required actions/due dates. Never infer a fixed version from an
+  affected-version boundary or a published release. Missing remediation data stays empty.
+- Management CSV counts current decisions per asset/CVE and groups by CVE, matched vendor/product,
+  and affected-version criteria without promising one shared fix. Audit CSV exports the immutable
+  site-scoped review decision timeline and linked Change IDs, including legacy transitions whose
+  custom audit entries omitted their unchanged CVE. A confirmed finding may create one draft Change
+  only while change management is enabled and its production line/cell is writable. Keep that link
+  across review transitions, preserve Change approval and closeout as a separate workflow, and do
+  not invent remediation guidance beyond imported vulnerability feeds.
+- Reports use Payload controls and theme tokens. The CISA report includes accessible active physical
+  assets and virtual systems through the existing inventory export.
+
 ## Generated Files
 
 - Do not hand-edit `src/payload-types.ts`; run `pnpm generate:types` after collection schema changes.

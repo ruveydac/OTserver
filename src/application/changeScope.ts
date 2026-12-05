@@ -65,6 +65,25 @@ export const changeSiteAncestors = async (req: PayloadRequest, site: string) => 
   return ancestors
 }
 
+export const writableChangeSiteForAsset = async (req: PayloadRequest, site: string) => {
+  if (!(await canUseChanges(req))) return undefined
+  const ancestors = await changeSiteAncestors(req, site)
+  const eligible = await req.payload.find({
+    collection: 'site-types',
+    depth: 0,
+    pagination: false,
+    overrideAccess: false,
+    req,
+    select: { isa95Element: true },
+    where: { isa95Element: { in: [...changeTargetTypes] } },
+  })
+  const types = new Set(eligible.docs.map(({ id }) => id))
+  const access = await getAuthorization(req)
+  return [...ancestors].find(
+    ([id, type]) => types.has(type) && (access.isAdmin || access.writableSiteIDs.includes(id)),
+  )?.[0]
+}
+
 export const eligibleChangeAssignees = async (
   req: PayloadRequest,
   site: string,

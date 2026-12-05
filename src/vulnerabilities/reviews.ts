@@ -2,6 +2,7 @@ import { APIError, type PayloadHandler, type PayloadRequest, type Payload } from
 import { writeAudit } from '../collections/AuditLogs'
 import type { Asset } from '../payload-types'
 import { idOf, requireWritableAsset } from '../identity/access'
+import { writableChangeSiteForAsset } from '../application/changeScope'
 import { lockIdentityAssets } from '../identity/relationships'
 import { inTransaction } from '../integrations/payload/transactions'
 import {
@@ -18,7 +19,7 @@ import {
 import type { AssetMatchInput, VulnerabilityCandidate, VulnerabilityMatch } from './matching'
 
 type ReviewStatus = 'confirmed' | 'dismissed' | 'resolved'
-type ReviewAction = 'confirm' | 'dismiss' | 'resolve' | 'reopen'
+type ReviewAction = 'confirm' | 'dismiss' | 'resolve' | 'reopen' | 'create-change'
 type Review = {
   id: string
   asset: string | { id: string }
@@ -30,6 +31,7 @@ type Review = {
   reviewerName?: string | null
   site: string | { id: string }
   evidence?: { asset?: AssetMatchInput; match?: VulnerabilityMatch } | null
+  change?: string | { id: string }
 }
 
 const CVE = /^CVE-\d{4}-\d{4,19}$/
@@ -63,6 +65,7 @@ const allReviews = async (
         revision: true,
         reviewerID: true,
         reviewerName: true,
+        change: true,
         site: true,
         status: true,
       },
@@ -89,11 +92,12 @@ type Finding = {
   status: 'unconfirmed' | 'confirmed'
   reviewerName?: string | null
   decidedAt?: string
+  change?: string
 }
 
 const snapshotMatch = (review: Review): VulnerabilityMatch | undefined => review.evidence?.match
 
-const reassessConfirmedReview = async (
+export const reassessConfirmedReview = async (
   payload: Payload,
   asset: AssetMatchInput,
   cve: string,
@@ -166,6 +170,7 @@ export const loadAssetVulnerabilityReviews = async (
     evidence?: Review['evidence']
     reviewerName?: string | null
     revision: number
+    change?: string
   }[] = []
   const matchedKeys = new Set<string>()
 
@@ -187,6 +192,7 @@ export const loadAssetVulnerabilityReviews = async (
           evidence: review.evidence,
           reviewerName: review.reviewerName,
           revision: review.revision,
+          ...(review.change ? { change: idOf(review.change) } : {}),
         })
         continue
       }
@@ -198,7 +204,11 @@ export const loadAssetVulnerabilityReviews = async (
         revision: review?.revision ?? 0,
         status: review?.status === 'confirmed' ? 'confirmed' : 'unconfirmed',
         ...(review?.status === 'confirmed'
-          ? { reviewerName: review.reviewerName, decidedAt: review.decidedAt }
+          ? {
+              reviewerName: review.reviewerName,
+              decidedAt: review.decidedAt,
+              ...(review.change ? { change: idOf(review.change) } : {}),
+            }
           : {}),
       })
     }
@@ -219,6 +229,7 @@ export const loadAssetVulnerabilityReviews = async (
         evidence: review.evidence,
         reviewerName: review.reviewerName,
         revision: review.revision,
+        ...(review.change ? { change: idOf(review.change) } : {}),
       })
       continue
     }
@@ -241,6 +252,7 @@ export const loadAssetVulnerabilityReviews = async (
       status: 'confirmed',
       reviewerName: review.reviewerName,
       decidedAt: review.decidedAt,
+      ...(review.change ? { change: idOf(review.change) } : {}),
     })
   }
 
@@ -299,7 +311,7 @@ export const performVulnerabilityReview = async (
   const action = input.action as ReviewAction
   const cve = input.cve
   const expectedRevision = input.revision
-  if (!['confirm', 'dismiss', 'resolve', 'reopen'].includes(String(action)))
+  if (!['confirm', 'dismiss', 'resolve', 'reopen', 'create-change'].includes(String(action)))
     throw new APIError('Unknown vulnerability review action.', 400)
   if (typeof cve !== 'string' || !CVE.test(cve))
     throw new APIError('Supply a canonical CVE identifier.', 400)
@@ -314,10 +326,62 @@ export const performVulnerabilityReview = async (
       const targetStatus: ReviewStatus =
         action === 'dismiss' ? 'dismissed' : action === 'resolve' ? 'resolved' : 'confirmed'
       const beforeLock = await findReview(asset.id, cve, req)
-      if (beforeLock?.status === targetStatus) return beforeLock
+      if (action !== 'create-change' && beforeLock?.status === targetStatus) return beforeLock
       await lockIdentityAssets([asset.id], req)
       const current = await findReview(asset.id, cve, req)
 
+      if (action === 'create-change') {
+        const changeSite = await writableChangeSiteForAsset(req, idOf(asset.site))
+        if (!changeSite)
+          throw new APIError(
+            'A writable production line or cell with changes enabled is required.',
+            403,
+          )
+        if (current?.status !== 'confirmed')
+          throw new APIError('Confirm this vulnerability before creating a change.', 409)
+        if (current.change) return current
+        if (current.revision !== Number(expectedRevision))
+          throw new APIError('This vulnerability review changed. Refresh and try again.', 409)
+        const change = await req.payload.create({
+          collection: 'changes',
+          depth: 0,
+          overrideAccess: false,
+          req,
+          data: {
+            title: `Review ${cve} on ${asset.name}`,
+            reason: `Plan work for confirmed finding ${cve} on ${asset.name}.`,
+            site: changeSite,
+            assets: [asset.id],
+            status: 'draft',
+          },
+        })
+        const saved = await req.payload.update({
+          collection: 'asset-vulnerability-reviews',
+          id: current.id,
+          data: { change: change.id, revision: current.revision + 1 },
+          overrideAccess: true,
+          req,
+        })
+        await writeAudit({
+          action: 'custom',
+          before: { status: current.status, revision: current.revision },
+          after: {
+            id: saved.id,
+            asset: asset.id,
+            site: idOf(asset.site),
+            cve,
+            action,
+            status: current.status,
+            revision: saved.revision,
+            change: change.id,
+          },
+          assetID: asset.id,
+          siteID: idOf(asset.site),
+          req,
+          targetCollection: 'asset-vulnerability-reviews',
+        })
+        return saved
+      }
       if (current?.status === targetStatus) return current
       if ((current?.revision ?? 0) !== Number(expectedRevision))
         throw new APIError('This vulnerability review changed. Refresh and try again.', 409)
@@ -365,6 +429,7 @@ export const performVulnerabilityReview = async (
         reviewerID: String(principal.id),
         reviewerName,
         ...(evidence ? { evidence } : {}),
+        ...(current?.change ? { change: idOf(current.change) } : {}),
       }
       const saved = current
         ? await req.payload.update({
@@ -383,7 +448,7 @@ export const performVulnerabilityReview = async (
 
       await writeAudit({
         action: 'custom',
-        before: before ? { ...before, cve, action } : undefined,
+        before: before ? { ...before, action } : undefined,
         after: {
           id: saved.id,
           asset: asset.id,
@@ -392,6 +457,7 @@ export const performVulnerabilityReview = async (
           action,
           status: targetStatus,
           revision: data.revision,
+          ...(current?.change ? { change: idOf(current.change) } : {}),
         },
         assetID: asset.id,
         siteID: idOf(asset.site),

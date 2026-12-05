@@ -16,6 +16,10 @@ import { hideFromNonAdmins } from '../../src/access/authorization'
 import { ensureAssetClass } from '../../src/collections/AssetClasses'
 import { exportAssetsCSV } from '../../src/collections/AssetExport'
 import { exportVulnerabilitiesCSV } from '../../src/collections/VulnerabilityExport'
+import { writeAudit } from '../../src/collections/AuditLogs'
+import { performIdentityAction } from '../../src/identity/actions'
+import { performVulnerabilityReview } from '../../src/vulnerabilities/reviews'
+import { parseCsv } from '../../src/vulnerabilities/parsers'
 import { filterSiteParents, Sites } from '../../src/collections/Sites'
 import { ensureAdminRole } from '../../src/collections/UserRoles'
 import { buildSiteTree } from '../../src/components/SiteTreeView'
@@ -771,6 +775,10 @@ describe('asset CRUD', () => {
           macAddress: mac(),
           name: 'Exported PLC, with "quotes"',
           notes: 'line one\nline two',
+          assetOwner: 'Maintenance team',
+          location: 'Cabinet 7',
+          firmwareVersion: '1.2.3',
+          backupDetails: 'Offline backup before updates',
           site: allowedSite.id,
           status: 'online',
           vendor: 'Siemens',
@@ -788,6 +796,23 @@ describe('asset CRUD', () => {
       })
       const cve = 'CVE-2099-8765'
       for (const asset of [allowedAsset, otherAsset]) {
+        const endpoints = await payload.find({
+          collection: 'network-endpoints',
+          depth: 0,
+          where: { asset: { equals: asset.id } },
+        })
+        await payload.create({
+          collection: 'service-bindings',
+          data: {
+            asset: asset.id,
+            site: typeof asset.site === 'string' ? asset.site : asset.site.id,
+            endpoint: endpoints.docs[0].id,
+            firstSeen: new Date().toISOString(),
+            transport: 'tcp',
+            port: 102,
+            protocol: asset.id === allowedAsset.id ? 's7' : 'hidden-protocol',
+          },
+        })
         const review = await payload.create({
           collection: 'asset-vulnerability-reviews',
           data: {
@@ -833,6 +858,28 @@ describe('asset CRUD', () => {
       )
       expect(vulnerabilityCSV).toContain(cve)
       expect(vulnerabilityCSV).not.toContain(otherAsset.id)
+      expect(vulnerabilityCSV).not.toContain(otherSite.name)
+      const [vulnerabilityHeader, vulnerabilityRow] = parseCsv(
+        vulnerabilityCSV.replace(/^\uFEFF/, ''),
+      )
+      const exported = Object.fromEntries(
+        vulnerabilityHeader.map((key, index) => [key, vulnerabilityRow[index]]),
+      )
+      expect(exported).toMatchObject({
+        'Asset assetOwner': 'Maintenance team',
+        'Asset location': 'Cabinet 7',
+        'Asset firmwareVersion': '1.2.3',
+        'Asset backupDetails': 'Offline backup before updates',
+        'Asset site': allowedSite.name,
+        'Open finding': 'No',
+        'Review status': 'resolved',
+      })
+      expect(exported['Asset endpoints']).toContain(allowedAsset.macAddress)
+      expect(exported['Asset endpoints']).not.toContain(otherAsset.macAddress)
+      expect(exported['Asset services']).toContain('"protocol":"s7"')
+      expect(vulnerabilityCSV).not.toContain('hidden-protocol')
+      expect(csv).toContain('""protocol"":""s7""')
+      expect(csv).not.toContain('hidden-protocol')
 
       const adminLogin = await payload.login({
         collection: 'users',
@@ -848,6 +895,115 @@ describe('asset CRUD', () => {
 
       const anonymousCSV = await exportCSV(undefined, [allowedAsset.id, otherAsset.id])
       expect(anonymousCSV.trim()).toBe('id')
+
+      const otherReaderRole = await payload.create({
+        collection: 'user-roles',
+        data: {
+          name: `Export other reader ${randomUUID()}`,
+          permissions: [{ access: 'read', site: otherSite.id }],
+        },
+      })
+      roleIDs.push(otherReaderRole.id)
+      const otherPassword = randomUUID()
+      const otherReader = await payload.create({
+        collection: 'users',
+        data: {
+          email: `export-other-${randomUUID()}@example.test`,
+          name: 'Other site export reader',
+          password: otherPassword,
+          role: otherReaderRole.id,
+        },
+      })
+      userIDs.push(otherReader.id)
+      const otherLogin = await payload.login({
+        collection: 'users',
+        data: { email: otherReader.email, password: otherPassword },
+      })
+      const report = async (
+        token: string | undefined,
+        path: 'export-vulnerability-management-csv' | 'export-vulnerability-audit-csv',
+      ) => {
+        if (!token) throw new Error('Expected authenticated session')
+        const response = await handleEndpoints({
+          config: payload.config,
+          request: new Request(`http://localhost/api/assets/${path}`, {
+            headers: { Authorization: `JWT ${token}` },
+          }),
+        })
+        expect(response.status).toBe(200)
+        return response.text()
+      }
+      const managementPath = 'export-vulnerability-management-csv'
+      const auditPath = 'export-vulnerability-audit-csv'
+      const allowedManagement = await report(login.token, managementPath)
+      expect(allowedManagement).toContain('All accessible findings')
+      expect(allowedManagement).toContain(cve)
+      expect(allowedManagement).toContain(`,${allowedSite.id},0,0,0,1,0,1,`)
+      expect(allowedManagement).not.toContain(otherSite.id)
+      const otherManagement = await report(otherLogin.token, managementPath)
+      expect(otherManagement).toContain(cve)
+      expect(otherManagement).toContain(`,${otherSite.id},0,0,0,1,0,1,`)
+      expect(otherManagement).not.toContain(allowedSite.id)
+      expect((await report(login.token, auditPath)).replace(/^\uFEFF/, '')).toContain(
+        'Site ID at decision',
+      )
+
+      const adminReq = () =>
+        createPayloadRequest({
+          config: payload.config,
+          request: new Request('http://localhost/api/assets/vulnerability-review', {
+            headers: { Authorization: `JWT ${adminLogin.token}` },
+          }),
+        })
+      await writeAudit({
+        action: 'custom',
+        before: { status: 'confirmed', revision: 0, cve, action: 'resolve' },
+        after: {
+          id: reviewIDs[0],
+          asset: allowedAsset.id,
+          site: allowedSite.id,
+          cve,
+          action: 'resolve',
+          status: 'resolved',
+          revision: 1,
+        },
+        assetID: allowedAsset.id,
+        siteID: allowedSite.id,
+        req: await adminReq(),
+        targetCollection: 'asset-vulnerability-reviews',
+      })
+      const originalAudit = await report(login.token, auditPath)
+      expect(originalAudit).toContain(allowedAsset.id)
+      expect(originalAudit).toContain(cve)
+      expect(await report(otherLogin.token, auditPath)).not.toContain(allowedAsset.id)
+
+      await performIdentityAction(
+        allowedAsset.id,
+        { action: 'transfer', reason: 'Audit scope test', site: otherSite.id },
+        await adminReq(),
+      )
+      expect(await report(login.token, managementPath)).not.toContain(cve)
+      expect(await report(otherLogin.token, managementPath)).toContain(
+        `,${otherSite.id},0,0,0,2,0,2,`,
+      )
+      expect(await report(login.token, auditPath)).toContain(allowedAsset.id)
+      const current = await payload.findByID({
+        collection: 'asset-vulnerability-reviews',
+        id: reviewIDs[0],
+        depth: 0,
+      })
+      await performVulnerabilityReview(
+        allowedAsset.id,
+        { action: 'reopen', cve, revision: current.revision },
+        await adminReq(),
+      )
+      const formerSiteAudit = await report(login.token, auditPath)
+      const newSiteAudit = await report(otherLogin.token, auditPath)
+      expect(formerSiteAudit).toContain('resolve')
+      expect(formerSiteAudit).not.toContain('reopen')
+      expect(newSiteAudit).toContain('reopen')
+      expect(newSiteAudit).not.toContain(`,${allowedSite.id},${allowedAsset.id},`)
+      expect(newSiteAudit).toContain(cve)
     } finally {
       for (const id of reviewIDs)
         await payload.delete({ collection: 'asset-vulnerability-reviews', id })
