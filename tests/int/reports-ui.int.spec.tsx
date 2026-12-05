@@ -97,4 +97,31 @@ describe('reports downloads', () => {
       await act(async () => root.unmount())
     }
   })
+
+  it('uses the default API route when none is configured', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const fetch = vi.fn(async () => ({ ok: true, blob: async () => new Blob(['id\r\n']) }))
+    vi.stubGlobal('fetch', fetch)
+    vi.stubGlobal('URL', { createObjectURL: () => 'blob:report', revokeObjectURL: vi.fn() })
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    const container = document.createElement('div')
+    const root = createRoot(container)
+
+    try {
+      await act(async () =>
+        root.render(
+          <ReportsView
+            {...({
+              payload: { config: { routes: { api: '' } } },
+              initPageResult: { req: {}, permissions: {}, visibleEntities: {} },
+            } as unknown as AdminViewServerProps)}
+          />,
+        ),
+      )
+      await act(async () => container.querySelector('button')?.click())
+      expect(fetch).toHaveBeenCalledWith('/api/assets/export-csv')
+    } finally {
+      await act(async () => root.unmount())
+    }
+  })
 })

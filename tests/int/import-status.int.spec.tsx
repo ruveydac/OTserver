@@ -81,6 +81,21 @@ describe('queued import status', () => {
     expect(container.textContent).not.toContain('Retry import')
   })
 
+  it('handles scan metadata without optional counts', async () => {
+    mocks.documentID = 'sync/id'
+    mocks.fields = {
+      executionMode: 'sync',
+      status: 'completed',
+      scanMetadata: { scan: { partial: false } },
+    }
+
+    await render()
+
+    expect(container.textContent).toContain('Scan not reported partial.')
+    expect(container.textContent).not.toContain('Diagnostics:')
+    expect(container.textContent).not.toContain('Unresolved observations:')
+  })
+
   it('polls active imports until completion and renders server progress', async () => {
     vi.useFakeTimers()
     mocks.documentID = 'queued/id'

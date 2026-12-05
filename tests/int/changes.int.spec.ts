@@ -12,7 +12,10 @@ import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { findChangeConflicts } from '@/application/changeScope'
 import { Changes } from '@/collections/Changes'
-import { performVulnerabilityReview } from '@/vulnerabilities/reviews'
+import {
+  loadAssetVulnerabilityReviews,
+  performVulnerabilityReview,
+} from '@/vulnerabilities/reviews'
 import { exportVulnerabilityAuditCSV } from '@/collections/VulnerabilityReports'
 import { ensureAdminRole } from '@/collections/UserRoles'
 import ChangeSettingNotice from '@/components/Changes/ChangeSettingNotice'
@@ -185,6 +188,16 @@ describe('production changes', () => {
         revision: 1,
         decidedAt: new Date().toISOString(),
         reviewerID: writer.id,
+        evidence: {
+          match: {
+            cve,
+            matchedVendor: 'Vendor',
+            matchedProduct: 'PLC',
+            version: '1.0',
+            versionEvidence: 'firmware version',
+            constraint: '< 2.0',
+          },
+        },
       },
     })
     const req = (user = writer) => createLocalReq({ user }, payload)
@@ -207,6 +220,40 @@ describe('production changes', () => {
         assets: [asset],
       })
       expect((await act(2)).change).toBe(saved.change)
+      const resolved = await req().then((request) =>
+        performVulnerabilityReview(asset, { cve, action: 'resolve', revision: 2 }, request),
+      )
+      expect(resolved).toMatchObject({ change: saved.change, revision: 3, status: 'resolved' })
+      await expect(
+        req().then((request) =>
+          performVulnerabilityReview(asset, { cve, action: 'create-change', revision: 3 }, request),
+        ),
+      ).rejects.toMatchObject({ status: 409 })
+      const assetRecord = await payload.findByID({
+        collection: 'assets',
+        id: asset,
+        depth: 0,
+        overrideAccess: true,
+      })
+      const resolvedReviews = await loadAssetVulnerabilityReviews(payload, assetRecord, {
+        req: await req(),
+      })
+      expect(resolvedReviews.resolved).toContainEqual(
+        expect.objectContaining({ cve, change: String(saved.change) }),
+      )
+      const reopened = await req().then((request) =>
+        performVulnerabilityReview(asset, { cve, action: 'reopen', revision: 3 }, request),
+      )
+      expect(reopened).toMatchObject({ change: saved.change, revision: 4, status: 'confirmed' })
+      const confirmedReviews = await loadAssetVulnerabilityReviews(payload, assetRecord, {
+        req: await req(),
+      })
+      expect(confirmedReviews.findings).toContainEqual(
+        expect.objectContaining({
+          match: expect.objectContaining({ cve }),
+          change: String(saved.change),
+        }),
+      )
       const matches = await payload.find({
         collection: 'changes',
         where: { id: { equals: String(saved.change) } },
