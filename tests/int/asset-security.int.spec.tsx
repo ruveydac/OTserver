@@ -7,12 +7,17 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { getAuthorization } from '../../src/access/authorization'
 import { loadAssetPanel } from '../../src/application/assetPanel'
 import AssetView from '../../src/components/AssetView'
+import { nvdApplicabilityIncomplete } from '../../src/vulnerabilities/match'
 
 vi.mock('../../src/access/authorization', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/access/authorization')>()),
   getAuthorization: vi.fn(),
 }))
 vi.mock('../../src/application/assetPanel', () => ({ loadAssetPanel: vi.fn() }))
+vi.mock('../../src/vulnerabilities/match', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/vulnerabilities/match')>()),
+  nvdApplicabilityIncomplete: vi.fn(async () => false),
+}))
 vi.mock('../../src/components/DeviceIdentity', () => ({ default: () => null }))
 vi.mock('../../src/components/AssetVulnerabilityReviewActions', () => ({ default: () => null }))
 vi.mock('@payloadcms/ui', async () => {
@@ -102,6 +107,7 @@ beforeEach(() => {
     topologyLinks: { docs: [] },
     endpointCount: { totalDocs: 0 },
     vulnerabilityFindings: findings,
+    potentialVulnerabilities: [],
     resolvedVulnerabilities: [],
     historyScopeTruncated: false,
   } as unknown as Panel
@@ -135,6 +141,13 @@ beforeEach(() => {
 })
 
 describe('asset Security overview', () => {
+  it('warns when NVD years still need reimporting', async () => {
+    vi.mocked(nvdApplicabilityIncomplete).mockResolvedValueOnce(true)
+    expect((await render()).textContent).toContain(
+      'Some NVD years need reimporting before automatic finding counts are complete.',
+    )
+  })
+
   it('shows Edit asset only to users with write access at the asset site', async () => {
     expect((await render()).textContent).not.toContain('Edit asset')
     vi.mocked(getAuthorization).mockResolvedValue({

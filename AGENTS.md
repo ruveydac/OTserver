@@ -221,11 +221,12 @@ The scanner-source fallback is low quality. User-entered import overrides are hu
   Shared authorization recognizes their exact-site read/write scope only inside the server-owned
   `assetImport` context, including identity reconciliation of existing assets; never cache that scope.
 - MCP is off by default and enabled through the administrator-only Application settings global.
-  Enforce that switch on every MCP request, without caching. The pinned Payload MCP plugin exposes
-  only read tools for assets and sites. Only administrators issue and revoke audited MCP keys;
-  keys may belong to site-scoped users, and reads must enforce the current owner's Payload access.
-  Do not expose configuration, scanner, import, or write tools through MCP by default. New keys
-  allow the offered read tools by default; generate a key only after its record is saved.
+  Enforce that switch on every MCP request, without caching. Only administrators issue and revoke
+  audited MCP keys; keys may belong to site-scoped users, and tools must enforce the current owner's
+  Payload access. New keys allow read tools by default; MCP write tools require separate opt-in
+  per key and use the same audited, scoped actions as the application. Reviewers are the authenticated
+  key owners, never client-supplied identities. Never expose scanner credentials or generic
+  configuration/import writes. Generate a key only after its record is saved.
 - Otter enrollment tokens are single-use, short-lived digests; machine credentials are hashed,
   expiring, and revocable. SNMP/OPC UA credentials are encrypted with
   `OTSERVER_OTTER_ENCRYPTION_KEY` and must never be returned to ordinary profile reads or logged.
@@ -302,10 +303,11 @@ The scanner-source fallback is low quality. User-entered import overrides are hu
 
 ### Vulnerability matching
 
-- Assets store only the derived open vulnerability count. CVE details remain in the local
-  vulnerability catalog and are looked up when the asset vulnerability view opens. The count
-  includes unconfirmed matches and confirmed unresolved findings; dismissed and resolved findings
-  are excluded. The stored count is for that physical asset; assembly detail may also display
+- Assets store only the derived open and unreviewed potential vulnerability counts. CVE details
+  remain in the local vulnerability catalog and are looked up when the asset vulnerability view
+  opens. The open count includes unconfirmed matches and confirmed unresolved findings; dismissed
+  and resolved findings are excluded. The potential count includes only unreviewed uncertain
+  matches. Both counts are for that physical asset; assembly detail may also display
   findings from its active installed modules.
 - Persist human decisions by asset ID and canonical CVE in `asset-vulnerability-reviews`, not in
   feed records or derived asset fields. Confirmed findings remain open when matching evidence
@@ -317,6 +319,11 @@ The scanner-source fallback is low quality. User-entered import overrides are hu
   transactions, and audit history. Move current reviews on site transfer and merge; reject merge
   collisions for the same CVE. Merged source assets have no open vulnerability findings.
 - Match only recorded metadata. Never add an active vulnerability probe, exploit, or scanner check.
+- Count only supported product/version applicability; show fuzzy, conditional, truncated, and
+  pre-upgrade NVD entries as potential matches outside open counts. Confirmed reviews remain open
+  when automatic applicability becomes uncertain. Back up and run `pnpm migrate` for
+  `20261206_120000_vulnerability_applicability` before serving upgraded inventory counts; reimport
+  NVD feeds to re-evaluate older entries that lack configuration evidence.
 - CSAF sources are the CERT@VDE aggregator, the isidaten provider directory, and CISA OT/IT ROLIE
   feeds. Support both ROLIE feeds and provider-metadata directory distributions (`index.txt` and
   `changes.csv`). Refresh CSAF as one snapshot and never overwrite NVD-owned records with CSAF data.

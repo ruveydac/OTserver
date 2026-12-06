@@ -18,8 +18,14 @@ export const readAssetVulnerabilities = async (id: string, req: PayloadRequest) 
     overrideAccess: false,
     req,
   })
-  const { findings, resolved } = await loadAssetVulnerabilityReviews(req.payload, asset, { req })
-  return { findings, resolved }
+  const { findings, potential, resolved } = await loadAssetVulnerabilityReviews(
+    req.payload,
+    asset,
+    {
+      req,
+    },
+  )
+  return { findings, potential, resolved }
 }
 
 export const assetVulnerabilitiesEndpoint = async (req: PayloadRequest) =>

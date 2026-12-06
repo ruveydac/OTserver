@@ -2,21 +2,22 @@ import type { PayloadRequest } from 'payload'
 
 import type { AssetVulnerabilityReview, Vulnerability } from '../payload-types'
 import { reportAssets } from './assets'
-import { findAssetVulnerabilities } from '../vulnerabilities/match'
+import { findAllAssetVulnerabilities } from '../vulnerabilities/match'
 import type { VulnerabilityMatch } from '../vulnerabilities/matching'
 
 export async function* vulnerabilityReportRows(
   req: PayloadRequest,
   cutoff: string,
   withRelations = true,
+  includePotential = false,
 ) {
   for await (const { asset, row } of reportAssets(req, cutoff, withRelations)) {
     if (asset.lifecycle === 'merged') continue
+    const evaluated = await findAllAssetVulnerabilities(req.payload, asset, { req })
     const matches = new Map(
-      (await findAssetVulnerabilities(req.payload, asset, { req })).map((match) => [
-        match.cve,
-        match,
-      ]),
+      evaluated
+        .filter((match) => match.confidence !== 'potential')
+        .map((match) => [match.cve, match]),
     )
     const reviews = new Map<string, AssetVulnerabilityReview>()
     let reviewAfter: string | undefined
@@ -41,7 +42,15 @@ export async function* vulnerabilityReportRows(
       reviewAfter = page.docs.at(-1)!.id
     }
 
-    const cves = [...new Set([...matches.keys(), ...reviews.keys()])]
+    const potential = new Map(
+      includePotential
+        ? evaluated
+            .filter((match) => match.confidence === 'potential')
+            .filter(({ cve }) => !reviews.has(cve))
+            .map((match) => [match.cve, match] as const)
+        : [],
+    )
+    const cves = [...new Set([...matches.keys(), ...potential.keys(), ...reviews.keys()])]
     for (let index = 0; index < cves.length; index += 100) {
       const batch = cves.slice(index, index + 100)
       const details = await req.payload.find({
@@ -62,8 +71,11 @@ export async function* vulnerabilityReportRows(
           cve,
           review,
           match:
-            matches.get(cve) ?? (review?.evidence as { match?: VulnerabilityMatch } | null)?.match,
+            matches.get(cve) ??
+            potential.get(cve) ??
+            (review?.evidence as { match?: VulnerabilityMatch } | null)?.match,
           currentMatch: matches.has(cve),
+          potential: potential.has(cve),
           detail: byCVE.get(cve) as Vulnerability | undefined,
         }
       }

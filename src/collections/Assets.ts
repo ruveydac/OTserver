@@ -110,7 +110,15 @@ export const Assets: CollectionConfig = {
         },
       },
     },
-    defaultColumns: ['name', 'site', 'status', 'ipAddress', 'macAddress', 'assetClass'],
+    defaultColumns: [
+      'name',
+      'site',
+      'status',
+      'ipAddress',
+      'macAddress',
+      'assetClass',
+      'potentialVulnerabilityCount',
+    ],
     description: 'Industrial devices, network endpoints, and control-system equipment.',
     group: 'OT inventory',
     listSearchableFields: [],
@@ -489,6 +497,21 @@ export const Assets: CollectionConfig = {
       },
       index: true,
       label: 'Open vulnerability findings',
+    },
+    {
+      name: 'potentialVulnerabilityCount',
+      type: 'number',
+      access: {
+        create: () => false,
+        update: () => false,
+      },
+      admin: {
+        description: 'Unreviewed potential matches on this asset. These are not open findings.',
+        position: 'sidebar',
+        readOnly: true,
+      },
+      index: true,
+      label: 'Potential vulnerability matches',
     },
     {
       name: 'lastSeen',

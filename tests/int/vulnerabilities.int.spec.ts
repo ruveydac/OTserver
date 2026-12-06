@@ -9,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createLocalReq, getPayload, type Payload, type TypedUser } from 'payload'
 
 import { ensureAssetClass } from '../../src/collections/AssetClasses'
+import { Assets } from '../../src/collections/Assets'
 import { ensureAdminRole } from '../../src/collections/UserRoles'
 import { MAX_CUSTOM_CSAF_FEEDS } from '../../src/vulnerabilities/sources'
 vi.mock('../../src/components/AssetVulnerabilityReviewActions', () => ({ default: () => null }))
@@ -68,6 +69,7 @@ import {
   countAssetVulnerabilities,
   describeConstraint,
   findAssetVulnerabilities,
+  findPotentialAssetVulnerabilities,
   matchAssetVulnerabilities,
   normalizeKey,
   productSearchKey,
@@ -78,6 +80,7 @@ import {
   versionEvidence,
   vulnerabilityCandidateQuery,
 } from '../../src/vulnerabilities/match'
+import { migrations } from '../../src/migrations'
 
 const fixture = async (name: string) =>
   JSON.parse(
@@ -197,9 +200,7 @@ describe('version evaluation', () => {
     expect(versionEvidence({ operatingSystem: 'Ubuntu 22.04 LTS' }, 'o')).toEqual([
       { source: 'operating system', version: '22.04' },
     ])
-    expect(versionEvidence({ firmwareVersion: 'V2.8.0' }, 'o')).toEqual([
-      { source: 'firmware version', version: 'V2.8.0' },
-    ])
+    expect(versionEvidence({ firmwareVersion: 'V2.8.0' }, 'o')).toEqual([])
     expect(versionEvidence({ vendor: 'Siemens' }, 'a')).toEqual([])
     expect(versionEvidence({}, 'h')).toEqual([])
     expect(versionEvidence({}, 'o')).toEqual([])
@@ -265,6 +266,7 @@ describe('feed parsing', () => {
         cpe: 'cpe:2.3:a:siemens:simatic_s7-1500_firmware:*:*:*:*:*:*:*:*',
         part: 'a',
         product: 'simatic_s7-1500_firmware',
+        simple: true,
         vendor: 'siemens',
         version: '*',
         versionEndExcluding: '2.9',
@@ -282,6 +284,7 @@ describe('feed parsing', () => {
         cpe: 'cpe:2.3:o:microsoft:windows_10:1607:*:*:*:*:*:*:*',
         part: 'o',
         product: 'windows_10',
+        simple: true,
         vendor: 'microsoft',
         version: '1607',
       },
@@ -309,6 +312,142 @@ describe('feed parsing', () => {
       })[0].set,
     ).toMatchObject({ affected: [], description: '', products: [], references: [] })
     expect(affectedProducts(undefined)).toEqual([])
+  })
+
+  it('does not count a CPE that requires another platform or a negated condition', () => {
+    const [entry] = affectedProducts([
+      {
+        operator: 'AND',
+        nodes: [
+          {
+            cpeMatch: [
+              {
+                vulnerable: true,
+                criteria: 'cpe:2.3:o:siemens:s7-1500_cpu_firmware:*:*:*:*:*:*:*:*',
+              },
+            ],
+          },
+          {
+            cpeMatch: [
+              { vulnerable: false, criteria: 'cpe:2.3:h:siemens:platform:1:*:*:*:*:*:*:*' },
+            ],
+          },
+        ],
+      },
+    ])
+    expect(entry).toMatchObject({ conditional: true })
+    expect(
+      matchAssetVulnerabilities(
+        {
+          vendor: 'Siemens',
+          model: 'S7-1500 CPU',
+          firmwareVersion: 'V2.8.0',
+        },
+        [{ cve: 'CVE-2099-0998', status: 'Analyzed', affected: [entry] }],
+      ),
+    ).toMatchObject([{ confidence: 'potential', reason: expect.stringContaining('conditions') }])
+  })
+
+  it('keeps old NVD entries without a status outside the automatic count', () => {
+    const affected = [
+      {
+        cpe: 'cpe:2.3:o:siemens:s7-1500_cpu_firmware:*:*:*:*:*:*:*:*',
+        part: 'o',
+        vendor: 'siemens',
+        product: 's7-1500_cpu_firmware',
+        version: '*',
+      },
+    ]
+    expect(
+      matchAssetVulnerabilities(
+        {
+          vendor: 'Siemens',
+          model: 'S7-1500 CPU',
+          firmwareVersion: 'V2.8.0',
+        },
+        [{ cve: 'CVE-2099-0998', affected }],
+      ),
+    ).toMatchObject([{ confidence: 'potential', reason: expect.stringContaining('Reimport') }])
+  })
+
+  it('marks all NVD entries uncertain if a configuration is too deep to inspect', () => {
+    let node: Record<string, unknown> = {
+      cpeMatch: [
+        { vulnerable: true, criteria: 'cpe:2.3:o:siemens:hidden_firmware:*:*:*:*:*:*:*:*' },
+      ],
+    }
+    for (let depth = 0; depth < 18; depth += 1) node = { children: [node] }
+    const affected = affectedProducts([
+      {
+        nodes: [
+          {
+            cpeMatch: [
+              {
+                vulnerable: true,
+                criteria: 'cpe:2.3:o:siemens:s7-1500_cpu_firmware:*:*:*:*:*:*:*:*',
+              },
+            ],
+          },
+          node,
+        ],
+      },
+    ])
+    expect(affected).toMatchObject([{ conditional: true }])
+    expect(
+      matchAssetVulnerabilities(
+        {
+          vendor: 'Siemens',
+          model: 'S7-1500 CPU',
+          firmwareVersion: 'V2.8.0',
+        },
+        [{ cve: 'CVE-2099-0998', status: 'Analyzed', affected }],
+      ),
+    ).toMatchObject([{ confidence: 'potential' }])
+  })
+
+  it('keeps a published Siemens order number and range on CSAF products', () => {
+    const [document] = parseCsafDocument({
+      document: { csaf_version: '2.0', tracking: {} },
+      product_tree: {
+        branches: [
+          {
+            category: 'vendor',
+            name: 'Siemens',
+            branches: [
+              {
+                category: 'product_name',
+                name: 'SCALANCE SC636-2C (6GK5 636-2GS00-2AC2)',
+                branches: [
+                  {
+                    category: 'product_version_range',
+                    name: '< V2.1.4',
+                    product: { product_id: 'P1' },
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+        full_product_names: [
+          {
+            product_id: 'P1',
+            product_identification_helper: {
+              cpe: 'cpe:2.3:o:siemens:scalance_sc636-2c_firmware:9.9:*:*:*:*:*:*:*',
+            },
+          },
+        ],
+      },
+      vulnerabilities: [{ cve: 'CVE-2099-0996', product_status: { known_affected: ['P1'] } }],
+    })
+    expect(document.set.affected).toMatchObject([
+      {
+        orderNumber: '6GK5 636-2GS00-2AC2',
+        product: 'SCALANCE SC636-2C',
+        version: '*',
+        versionEndExcluding: '2.1.4',
+      },
+    ])
+    expect(document.set.products).toContain('6gk56362gs002ac2')
   })
 
   it('parses the CISA KEV catalog', async () => {
@@ -1276,6 +1415,153 @@ describe('asset matching', () => {
     ])
   })
 
+  it('keeps Siemens models, order numbers, OS fingerprints, and version domains separate', () => {
+    const affected = [
+      {
+        part: 'o',
+        vendor: 'siemens',
+        product: 'scalance_sc636-2c_firmware',
+        orderNumber: '6GK5636-2GS00-2AC2',
+        version: '*',
+        versionStartIncluding: '2.0',
+        versionEndExcluding: '2.1.4',
+      },
+      {
+        part: 'o',
+        vendor: 'siemens',
+        product: 'sinec_ins_firmware',
+        version: '*',
+        versionEndExcluding: '4.0',
+      },
+      {
+        part: 'a',
+        vendor: 'siemens',
+        product: 'scalance_sc646-2c_firmware',
+        version: '*',
+        versionEndExcluding: '4.0',
+      },
+    ]
+    const asset = {
+      model: 'SCALANCE SC636-2C',
+      orderNumber: '6GK5636-2GS00-2AC2',
+      vendor: 'Siemens',
+      firmwareVersion: 'V03.01.01',
+      operatingSystem: 'Windows 10 Pro 1607',
+      operatingSystemVendor: 'Microsoft',
+      osAccuracy: 88,
+    }
+    expect(matchAssetVulnerabilities(asset, [{ cve: 'CVE-2021-3449', affected }])).toEqual([])
+    expect(
+      matchAssetVulnerabilities({ ...asset, firmwareVersion: 'V2.1.3' }, [
+        { cve: 'CVE-2021-3449', affected },
+      ]),
+    ).toMatchObject([
+      {
+        matchedProduct: 'scalance_sc636-2c_firmware',
+        versionEvidence: 'firmware version',
+        confidence: 'supported',
+      },
+    ])
+    expect(
+      matchAssetVulnerabilities(
+        {
+          ...asset,
+          firmwareVersion: 'V2.1.3',
+          metadataMatch: { catalogRevision: 'imported', status: 'unmatched' },
+        },
+        [{ cve: 'CVE-2021-3449', affected }],
+      ),
+    ).toMatchObject([{ confidence: 'supported' }])
+    const windows = { part: 'o', vendor: 'microsoft', product: 'windows_10', version: '1607' }
+    expect(
+      matchAssetVulnerabilities(asset, [{ cve: 'CVE-2099-0999', affected: [windows] }]),
+    ).toMatchObject([{ confidence: 'potential', versionEvidence: 'operating system' }])
+    expect(
+      matchAssetVulnerabilities({ ...asset, operatingSystemVendor: null }, [
+        { cve: 'CVE-2099-0999', affected: [windows] },
+      ]),
+    ).toMatchObject([
+      {
+        confidence: 'potential',
+        reason: expect.stringContaining('vendor has not been established'),
+      },
+    ])
+    expect(
+      matchAssetVulnerabilities(
+        {
+          model: 'SIMATIC-PC',
+          vendor: 'Siemens',
+          osAccuracy: 80,
+          operatingSystem: 'Windows-compatible NT 10.0 build 17763',
+        },
+        [
+          {
+            cve: 'CVE-2099-0999',
+            affected: [
+              {
+                ...windows,
+                version: '*',
+                versionEndExcluding: '11.0',
+              },
+            ],
+          },
+        ],
+      ),
+    ).toMatchObject([{ confidence: 'potential', reason: expect.stringContaining('fingerprint') }])
+    expect(
+      matchAssetVulnerabilities(
+        {
+          model: 'SIMATIC-PC',
+          vendor: 'Siemens',
+          firmwareVersion: '1607',
+          operatingSystem: 'Windows',
+          operatingSystemVendor: 'Microsoft',
+        },
+        [
+          {
+            cve: 'CVE-2099-0999',
+            affected: [
+              {
+                part: 'o',
+                vendor: 'microsoft',
+                product: 'windows',
+                version: '1607',
+              },
+            ],
+          },
+        ],
+      ),
+    ).toEqual([])
+    expect(
+      matchAssetVulnerabilities({ ...asset, osAccuracy: null }, [
+        { cve: 'CVE-2099-0999', affected: [windows] },
+      ]),
+    ).toMatchObject([{ confidence: 'supported', versionEvidence: 'operating system' }])
+    expect(
+      matchAssetVulnerabilities({ ...asset, operatingSystem: 'Windows 10 Pro 1607' }, [
+        {
+          cve: 'CVE-2099-0997',
+          affected: [{ ...affected[0], version: '*', versionEndExcluding: '2.9' }],
+        },
+      ]),
+    ).toEqual([])
+    expect(
+      matchAssetVulnerabilities(
+        {
+          ...asset,
+          firmwareVersion: 'V2.1.3',
+          metadataMatch: {
+            catalogRevision: 'imported',
+            status: 'matched',
+            manufacturerIDs: ['siemens'],
+            products: [{ id: 'one' }, { id: 'two' }],
+          },
+        },
+        [{ cve: 'CVE-2021-3449', affected }],
+      ),
+    ).toMatchObject([{ confidence: 'potential' }])
+  })
+
   it('orders matches by exploitation, then severity, then identifier', () => {
     const match = (cve: string, cvssScore?: null | number, knownExploited = false) => ({
       constraint: 'all versions',
@@ -1557,6 +1843,7 @@ describe('vulnerability catalog', () => {
     expect(await catalogIsLoaded(payload)).toBe(false)
     const asset = await createAsset({ ...feedDocument, name: 'Uncounted PLC' })
     expect(asset.vulnerabilityCount ?? null).toBeNull()
+    expect(asset.potentialVulnerabilityCount ?? null).toBeNull()
     expect(await findAssetVulnerabilities(payload, asset, { user: adminUser })).toEqual([])
   })
 
@@ -1725,6 +2012,7 @@ describe('vulnerability catalog', () => {
       })
     ).docs
     expect(asset.vulnerabilityCount).toBe(1)
+    expect(asset.potentialVulnerabilityCount).toBe(0)
     expect(await recountAssetVulnerabilities(payload)).toBe(0)
   })
 
@@ -1936,9 +2224,17 @@ describe('vulnerability catalog', () => {
   })
 
   it('keeps counts current when asset metadata changes', async () => {
+    expect(Assets.admin?.defaultColumns).toContain('potentialVulnerabilityCount')
+    expect(
+      Assets.fields.find(
+        (field) => 'name' in field && field.name === 'potentialVulnerabilityCount',
+      ),
+    ).toMatchObject({ type: 'number', index: true, admin: { readOnly: true } })
     const asset = await createAsset({ ...feedDocument, name: 'Counted PLC' })
     expect(asset.vulnerabilityCount).toBe(1)
+    expect(asset.potentialVulnerabilityCount).toBe(0)
     expect(asset.fieldProvenance).not.toHaveProperty('vulnerabilityCount')
+    expect(asset.fieldProvenance).not.toHaveProperty('potentialVulnerabilityCount')
     expect(asset.fieldProvenance).toMatchObject({
       vendor: { quality: 'human', source: 'human' },
     })
@@ -1949,6 +2245,7 @@ describe('vulnerability catalog', () => {
       id: asset.id,
     })
     expect(upgraded.vulnerabilityCount).toBe(0)
+    expect(upgraded.potentialVulnerabilityCount).toBe(0)
 
     const replaced = await payload.update({
       collection: 'assets',
@@ -1956,9 +2253,11 @@ describe('vulnerability catalog', () => {
       id: asset.id,
     })
     expect(replaced.vulnerabilityCount).toBe(1)
+    expect(replaced.potentialVulnerabilityCount).toBe(0)
 
     const bare = await createAsset({ name: 'Bare PLC', vendor: 'Siemens AG' })
     expect(bare.vulnerabilityCount).toBe(0)
+    expect(bare.potentialVulnerabilityCount).toBe(0)
 
     const hookArgs = {
       context: { vulnerabilityCountSync: true },
@@ -1977,6 +2276,139 @@ describe('vulnerability catalog', () => {
         req: { context: {}, payload } as never,
       }),
     ).toBe(1)
+  })
+
+  it('recounts legacy NVD matches via the versioned migration', async () => {
+    const asset = (
+      await payload.find({ collection: 'assets', where: { name: { equals: 'Uncounted PLC' } } })
+    ).docs[0]
+    const raw = payload.db.collections.vulnerabilities.collection
+    const stored = await payload.find({
+      collection: 'vulnerabilities',
+      where: { cve: { equals: 'CVE-2099-0001' } },
+    })
+    const original = stored.docs[0].affected as { simple?: boolean; [key: string]: unknown }[]
+    try {
+      await raw.updateOne(
+        { cve: 'CVE-2099-0001' },
+        { $set: { affected: original.map(({ simple: _, ...entry }) => entry) } },
+      )
+      const ObjectId = payload.db.connection.base.Types.ObjectId
+      await payload.db.collections.assets.collection.updateOne(
+        { _id: new ObjectId(asset.id) },
+        { $set: { vulnerabilityCount: 19 }, $unset: { potentialVulnerabilityCount: '' } },
+      )
+      await payload.db.migrate({
+        migrations: migrations.filter(
+          ({ name }) => name === '20261206_120000_vulnerability_applicability',
+        ) as never,
+      })
+      const reloaded = await payload.findByID({ collection: 'assets', id: asset.id })
+      expect(reloaded.vulnerabilityCount).toBe(0)
+      expect(reloaded.potentialVulnerabilityCount).toBe(1)
+      expect(await findPotentialAssetVulnerabilities(payload, reloaded)).toMatchObject([
+        { cve: 'CVE-2099-0001', reason: expect.stringContaining('Reimport') },
+      ])
+      await payload.db.collections.assets.collection.updateOne(
+        { _id: new ObjectId(asset.id) },
+        { $unset: { potentialVulnerabilityCount: '' } },
+      )
+      await payload.db.migrate({
+        migrations: migrations.filter(
+          ({ name }) => name === '20261206_180000_potential_vulnerability_count',
+        ) as never,
+      })
+      expect(
+        (
+          await payload.find({
+            collection: 'assets',
+            overrideAccess: false,
+            user: adminUser,
+            where: { potentialVulnerabilityCount: { greater_than: 0 } },
+          })
+        ).docs.map(({ id }) => id),
+      ).toContain(asset.id)
+      const req = await createLocalReq({ user: adminUser }, payload)
+      await performVulnerabilityReview(
+        asset.id,
+        { action: 'dismiss', cve: 'CVE-2099-0001', revision: 0 },
+        req,
+      )
+      expect(
+        (await payload.findByID({ collection: 'assets', id: asset.id }))
+          .potentialVulnerabilityCount,
+      ).toBe(0)
+    } finally {
+      await payload.delete({
+        collection: 'asset-vulnerability-reviews',
+        where: { asset: { equals: asset.id } },
+      })
+      await raw.updateOne({ cve: 'CVE-2099-0001' }, { $set: { affected: original } })
+      await recountAssetVulnerabilities(payload)
+    }
+    expect(
+      (await payload.findByID({ collection: 'assets', id: asset.id })).vulnerabilityCount,
+    ).toBe(1)
+    expect(
+      (await payload.findByID({ collection: 'assets', id: asset.id })).potentialVulnerabilityCount,
+    ).toBe(0)
+  })
+
+  it('keeps a human-confirmed review open when its automatic match becomes uncertain', async () => {
+    const cve = 'CVE-2099-0911'
+    const asset = await createAsset({
+      model: 'SCALANCE SC636-2C',
+      name: 'SC636 review PLC',
+      orderNumber: '6GK5636-2GS00-2AC2',
+      firmwareVersion: 'V2.1.3',
+      vendor: 'Siemens',
+    })
+    await upsertVulnerabilities(payload, [
+      {
+        cve,
+        set: {
+          affected: [
+            {
+              part: 'o',
+              vendor: 'siemens',
+              product: 'scalance_sc636-2c_firmware',
+              orderNumber: '6GK5636-2GS00-2AC2',
+              version: '*',
+              versionStartIncluding: '2.0',
+              versionEndExcluding: '2.1.4',
+            },
+          ],
+          products: ['scalancesc6362c', '6gk56362gs002ac2'],
+          productTokens: ['scalance', 'sc636', '2c'],
+          status: 'CSAF',
+        },
+      },
+    ])
+    try {
+      expect(await countAssetVulnerabilities(payload, asset)).toBe(1)
+      const req = await createLocalReq({ user: adminUser }, payload)
+      await performVulnerabilityReview(asset.id, { action: 'confirm', cve, revision: 0 }, req)
+      const upgraded = await payload.update({
+        collection: 'assets',
+        id: asset.id,
+        data: { firmwareVersion: 'V03.01.01' },
+      })
+      expect(upgraded.vulnerabilityCount).toBe(1)
+      const { findings, potential } = await loadAssetVulnerabilityReviews(payload, upgraded, {
+        user: adminUser,
+      })
+      expect(findings).toMatchObject([
+        { match: { cve }, status: 'confirmed', assessment: 'no-longer-matches' },
+      ])
+      expect(potential).toEqual([])
+      expect(await findAssetVulnerabilities(payload, upgraded)).toEqual([])
+    } finally {
+      await payload.delete({
+        collection: 'asset-vulnerability-reviews',
+        where: { asset: { equals: asset.id } },
+      })
+      await payload.db.collections.vulnerabilities.collection.deleteMany({ cve })
+    }
   })
 
   it('retains confirm, dismiss, resolve, and reopen decisions across a firmware update', async () => {

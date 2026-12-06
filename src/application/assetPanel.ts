@@ -141,6 +141,7 @@ export const loadAssetPanel = async ({
     observations,
     topologyLinks,
     vulnerabilityFindings: vulnerabilityReviews.findings,
+    potentialVulnerabilities: vulnerabilityReviews.potential,
     resolvedVulnerabilities: vulnerabilityReviews.resolved,
     endpointCount,
     portObservations,

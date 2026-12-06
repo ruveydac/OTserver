@@ -1515,6 +1515,7 @@ describe('device identity', () => {
             product: 'identity_test_controller',
             version: '3.1',
             cpe,
+            simple: true,
           },
         ],
       },

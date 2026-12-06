@@ -57,6 +57,7 @@ import { initializeMetadataCatalog } from './metadata/initialize'
 import { DeviceCatalog } from './collections/DeviceCatalog'
 import { initializeAssetTags, TagGroups, Tags } from './collections/Tags'
 import { readAssetVulnerabilities } from './vulnerabilities/read'
+import { mcpTools } from './mcp/tools'
 
 const dirname = import.meta.dirname || path.resolve('src')
 
@@ -99,6 +100,7 @@ export default buildConfig({
               ],
             }),
           },
+          ...mcpTools,
         ],
       },
       collections: {
@@ -147,6 +149,31 @@ export default buildConfig({
           },
           fields: [
             ...collection.fields.map((field) => {
+              if (field.type === 'collapsible' && field.label === 'Tools')
+                return {
+                  ...field,
+                  fields: field.fields.map((group) =>
+                    group.type === 'group' && 'name' in group && group.name === 'payload-mcp-tool'
+                      ? {
+                          ...group,
+                          fields: group.fields.map((permission) =>
+                            permission.type === 'checkbox' &&
+                            [
+                              'updateFindingStatus',
+                              'bulkUpdateFindings',
+                              'updateAsset',
+                              'addTags',
+                              'removeTags',
+                              'deleteAsset',
+                              'updateChange',
+                            ].includes(permission.name)
+                              ? { ...permission, defaultValue: false }
+                              : permission,
+                          ),
+                        }
+                      : group,
+                  ),
+                }
               if (
                 field.type === 'collapsible' &&
                 (field.label === 'Assets' || field.label === 'Sites')

@@ -16,6 +16,8 @@ describe('MCP inventory access', () => {
   let originalEnabled: boolean | null | undefined
   const sites: string[] = []
   const assets: string[] = []
+  const tags: string[] = []
+  const extraVulnerabilities: string[] = []
   let vulnerabilityID: string
   const cve = 'CVE-2099-08123'
   const key = randomUUID()
@@ -153,6 +155,8 @@ describe('MCP inventory access', () => {
         collection: 'vulnerabilities',
         data: {
           cve,
+          cvssScore: 4,
+          cvssSeverity: 'MEDIUM',
           products: ['simatics71500firmware'],
           productTokens: ['simatic', 's7', '1500'],
           affected: [
@@ -168,6 +172,14 @@ describe('MCP inventory access', () => {
         },
       })
     ).id
+    for (const id of assets) {
+      await payload.update({
+        collection: 'assets',
+        id,
+        data: { vulnerabilityCount: 1 },
+        context: { vulnerabilityCountSync: true },
+      })
+    }
     await payload.updateGlobal({
       slug: 'application-settings',
       data: { mcpEnabled: false },
@@ -187,7 +199,17 @@ describe('MCP inventory access', () => {
     if (keyID) await payload.delete({ collection: 'payload-mcp-api-keys', id: keyID })
     if (vulnerabilityID)
       await payload.delete({ collection: 'vulnerabilities', id: vulnerabilityID })
-    for (const id of assets) await payload.delete({ collection: 'assets', id })
+    for (const id of extraVulnerabilities)
+      await payload.delete({ collection: 'vulnerabilities', id })
+    const reviews = await payload.find({
+      collection: 'asset-vulnerability-reviews',
+      where: { asset: { in: assets } },
+      pagination: false,
+    })
+    for (const review of reviews.docs)
+      await payload.delete({ collection: 'asset-vulnerability-reviews', id: review.id })
+    for (const id of assets) await payload.delete({ collection: 'assets', id, trash: true })
+    for (const id of tags) await payload.delete({ collection: 'tags', id })
     if (readerID) await payload.delete({ collection: 'users', id: readerID })
     if (adminID) await payload.delete({ collection: 'users', id: adminID })
     if (roleID) await payload.delete({ collection: 'user-roles', id: roleID })
@@ -230,6 +252,13 @@ describe('MCP inventory access', () => {
     expect(created.assets).toMatchObject({ find: true })
     expect(created.sites).toMatchObject({ find: true })
     expect(created['payload-mcp-tool']).toMatchObject({ getAssetVulnerabilities: true })
+    expect(created['payload-mcp-tool']).toMatchObject({
+      updateFindingStatus: false,
+      bulkUpdateFindings: false,
+      updateAsset: false,
+      deleteAsset: false,
+      updateChange: false,
+    })
     expect(created.hasAPIKey).not.toBe(true)
     await expect(
       payload.find({ collection: 'payload-mcp-api-keys', overrideAccess: false, user: reader }),
@@ -305,6 +334,334 @@ describe('MCP inventory access', () => {
       user: admin,
     })
     await expect(callMcp(`Bearer ${key}`)).rejects.toMatchObject({ status: 401 })
+  })
+
+  it('requires explicit write-tool grants and enforces site scope, revisions, rationale, and soft deletion', async () => {
+    const admin = await payload.findByID({ collection: 'users', id: adminID })
+    await payload.updateGlobal({
+      slug: 'application-settings',
+      data: { mcpEnabled: true },
+      overrideAccess: false,
+      user: admin,
+    })
+    const invoke = async (name: string, args: Record<string, unknown> = {}) => {
+      const response = await callMcp(`Bearer ${key}`, 'tools/call', { name, arguments: args })
+      return response.text()
+    }
+    const initial = await (await callMcp(`Bearer ${key}`)).text()
+    expect(initial).toContain('listFindingTypes')
+    expect(initial).toContain('getVulnerabilitySummary')
+    expect(initial).not.toContain('updateFindingStatus')
+    expect(initial).not.toContain('deleteAsset')
+    expect(await invoke('listFindingTypes')).toContain('false-positive')
+    expect(await invoke('getCveDetails', { cveId: cve })).toContain('versionEndExcluding')
+    const summary = await invoke('getVulnerabilitySummary', { topN: 2 })
+    expect(summary).toContain(visibleName)
+    expect(summary).not.toContain(hiddenName)
+    const highCve = 'CVE-2099-08124'
+    extraVulnerabilities.push(
+      (
+        await payload.create({
+          collection: 'vulnerabilities',
+          data: {
+            cve: highCve,
+            cvssScore: 9.8,
+            cvssSeverity: 'CRITICAL',
+            products: ['ultraplc9200'],
+            productTokens: ['ultra', 'plc', '9200'],
+            affected: [
+              {
+                part: 'a',
+                vendor: 'otherworks',
+                product: 'ultra_plc_9200_firmware',
+                version: '*',
+                versionStartIncluding: '2.0',
+                versionEndExcluding: '3.0',
+              },
+            ],
+          },
+        })
+      ).id,
+    )
+    const high = await payload.create({
+      collection: 'assets',
+      data: {
+        name: `MCP high severity ${randomUUID()}`,
+        site: sites[0],
+        assetClass: (await payload.findByID({ collection: 'assets', id: assets[0] })).assetClass,
+        status: 'unknown',
+        vendor: 'OtherWorks',
+        model: 'Ultra PLC 9200',
+        firmwareVersion: '2.5',
+      },
+    })
+    assets.push(high.id)
+    await payload.update({
+      collection: 'assets',
+      id: high.id,
+      data: { vulnerabilityCount: 1 },
+      context: { vulnerabilityCountSync: true },
+    })
+    const severityResponse = await invoke('getVulnerabilitySummary', {
+      topN: 2,
+      sortBy: 'severity',
+    })
+    const severity = JSON.parse(
+      JSON.parse(severityResponse.split('\ndata: ')[1].split('\n')[0]).result.content[0].text,
+    )
+    expect(severity.rankedBy).toBe('severity')
+    expect(severity.top[0]).toMatchObject({
+      assetID: high.id,
+      highestCvssScore: 9.8,
+      severities: { CRITICAL: 1 },
+    })
+    const denied = await invoke('listOtterVersions')
+    expect(denied).not.toContain('binaryDigest')
+    expect(await invoke('listScanners')).not.toContain('encryptedCredentials')
+    expect(await invoke('listChanges')).not.toContain('changeNumber')
+
+    await payload.update({
+      collection: 'payload-mcp-api-keys',
+      id: keyID,
+      data: {
+        'payload-mcp-tool': {
+          updateFindingStatus: true,
+          bulkUpdateFindings: true,
+          updateAsset: true,
+          addTags: true,
+          removeTags: true,
+          deleteAsset: true,
+        },
+      },
+      overrideAccess: false,
+      user: admin,
+    })
+    const stillReadOnly = await invoke('updateFindingStatus', {
+      assetID: assets[0],
+      cveId: cve,
+      revision: 0,
+      status: 'false-positive',
+      rationale: 'Wrong product family',
+    })
+    expect(stillReadOnly).toContain('Write access')
+    expect(
+      (
+        await payload.find({
+          collection: 'asset-vulnerability-reviews',
+          where: { asset: { equals: assets[0] } },
+        })
+      ).totalDocs,
+    ).toBe(0)
+
+    await payload.update({
+      collection: 'user-roles',
+      id: roleID,
+      data: { permissions: [{ site: sites[0], access: 'read-write' }] },
+    })
+    const hidden = await invoke('updateFindingStatus', {
+      assetID: assets[1],
+      cveId: cve,
+      revision: 0,
+      status: 'false-positive',
+      rationale: 'Wrong product family',
+    })
+    expect(hidden).toContain('Not Found')
+    const reviewed = await invoke('updateFindingStatus', {
+      assetID: assets[0],
+      cveId: cve,
+      revision: 0,
+      status: 'false-positive',
+      rationale: 'Wrong product family',
+    })
+    expect(reviewed).toContain('false-positive')
+    const saved = (await payload.find({ collection: 'asset-vulnerability-reviews' })).docs[0]
+    expect(saved).toMatchObject({
+      asset: assets[0],
+      status: 'dismissed',
+      disposition: 'false-positive',
+      rationale: 'Wrong product family',
+      reviewerID: readerID,
+    })
+    const audit = await payload.find({
+      collection: 'audit-logs',
+      where: {
+        and: [
+          { targetCollection: { equals: 'asset-vulnerability-reviews' } },
+          { action: { equals: 'custom' } },
+          { asset: { equals: assets[0] } },
+        ],
+      },
+      limit: 1,
+    })
+    expect(audit.docs[0].actorID).toBe(readerID)
+    expect(JSON.stringify(audit.docs[0].changes)).toContain('Wrong product family')
+    expect(await invoke('getVulnerabilitySummary')).toContain('false-positive')
+    const stale = await invoke('updateFindingStatus', {
+      assetID: assets[0],
+      cveId: cve,
+      revision: 0,
+      status: 'not-applicable',
+      rationale: 'Other reason',
+    })
+    expect(stale).toContain('changed')
+    const result = await invoke('bulkUpdateFindings', {
+      findings: [
+        { assetID: assets[0], cveId: cve, revision: 1 },
+        { assetID: assets[1], cveId: cve, revision: 0 },
+      ],
+      status: 'not-applicable',
+      rationale: 'Not this model',
+    })
+    expect(result).toContain('different decision')
+    expect(result).toContain('Not Found')
+    expect(
+      (
+        await payload.findByID({
+          collection: 'asset-vulnerability-reviews',
+          id: saved.id,
+        })
+      ).disposition,
+    ).toBe('false-positive')
+
+    const another = await payload.create({
+      collection: 'assets',
+      data: {
+        name: `MCP second ${randomUUID()}`,
+        site: sites[0],
+        assetClass: (await payload.findByID({ collection: 'assets', id: assets[0] })).assetClass,
+        status: 'unknown',
+        vendor: 'Siemens',
+        model: 'SIMATIC S7-1500',
+        firmwareVersion: '2.5',
+      },
+    })
+    assets.push(another.id)
+    const bulkSuccess = await invoke('bulkUpdateFindings', {
+      findings: [{ assetID: another.id, cveId: cve, revision: 0 }],
+      status: 'confirmed',
+      rationale: 'Version is in affected range',
+    })
+    expect(bulkSuccess).toContain('\\"ok\\":true')
+    expect(
+      await invoke('updateFindingStatus', {
+        assetID: another.id,
+        cveId: cve,
+        revision: 1,
+        status: 'remediated',
+        rationale: 'Verified firmware was updated',
+      }),
+    ).toContain('resolved')
+    const otherReview = (
+      await payload.find({
+        collection: 'asset-vulnerability-reviews',
+        where: { asset: { equals: another.id } },
+      })
+    ).docs[0]
+    expect(otherReview).toMatchObject({
+      status: 'resolved',
+      rationale: 'Verified firmware was updated',
+      reviewerID: readerID,
+    })
+    const tag = await payload.create({
+      collection: 'tags',
+      data: { name: `MCP triaged ${randomUUID()}`, manual: true, color: '#64748B' },
+    })
+    tags.push(tag.id)
+    expect(
+      await invoke('addTags', {
+        assetID: assets[0],
+        tagNames: ['Missing MCP tag'],
+      }),
+    ).toContain('must already exist')
+    expect(await invoke('addTags', { assetID: assets[0], tagNames: [tag.name] })).toContain(tag.id)
+    expect(
+      (await payload.findByID({ collection: 'assets', id: assets[0], depth: 0 })).manualTags,
+    ).toContain(tag.id)
+    expect(await invoke('removeTags', { assetID: assets[0], tagNames: [tag.name] })).not.toContain(
+      tag.id,
+    )
+
+    const renamed = await invoke('updateAsset', {
+      assetID: assets[0],
+      data: { name: `Renamed ${visibleName}`, purdueLevels: ['0'] },
+    })
+    expect(renamed).toContain(`Renamed ${visibleName}`)
+    expect((await payload.findByID({ collection: 'assets', id: assets[0] })).purdueLevels).toEqual([
+      '0',
+    ])
+    const blockedTransfer = await invoke('updateAsset', {
+      assetID: assets[0],
+      data: { site: sites[1] },
+      reason: 'Moving hardware',
+    })
+    expect(blockedTransfer).toContain('destination site')
+    expect((await payload.findByID({ collection: 'assets', id: assets[0] })).site).toMatchObject({
+      id: sites[0],
+    })
+    await payload.update({
+      collection: 'user-roles',
+      id: roleID,
+      data: {
+        permissions: [
+          { site: sites[0], access: 'read-write' },
+          { site: sites[1], access: 'read-write' },
+        ],
+      },
+    })
+    await invoke('updateAsset', {
+      assetID: assets[0],
+      data: { site: sites[1] },
+      reason: 'Moving hardware to the other site',
+    })
+    expect((await payload.findByID({ collection: 'assets', id: assets[0] })).site).toMatchObject({
+      id: sites[1],
+    })
+    expect(
+      (await payload.findByID({ collection: 'asset-vulnerability-reviews', id: saved.id })).site,
+    ).toBe(sites[1])
+    await invoke('updateAsset', {
+      assetID: assets[0],
+      data: { site: sites[0] },
+      reason: 'Restoring the original site',
+    })
+    expect((await payload.findByID({ collection: 'assets', id: assets[0] })).site).toMatchObject({
+      id: sites[0],
+    })
+    const toDelete = await payload.create({
+      collection: 'assets',
+      data: {
+        name: `MCP trash ${randomUUID()}`,
+        site: sites[0],
+        assetClass: (await payload.findByID({ collection: 'assets', id: assets[0] })).assetClass,
+        status: 'unknown',
+      },
+    })
+    assets.push(toDelete.id)
+    expect(await invoke('deleteAsset', { assetID: toDelete.id })).toContain('deletedAt')
+    expect(
+      (
+        await payload.find({
+          collection: 'assets',
+          trash: true,
+          where: { id: { equals: toDelete.id } },
+        })
+      ).docs[0].deletedAt,
+    ).toBeTruthy()
+    expect(
+      (
+        await payload.find({
+          collection: 'assets',
+          where: { id: { equals: toDelete.id } },
+        })
+      ).docs,
+    ).toHaveLength(0)
+    await payload.update({
+      collection: 'user-roles',
+      id: roleID,
+      data: { permissions: [{ site: sites[0], access: 'read' }] },
+    })
+    await payload.delete({ collection: 'asset-vulnerability-reviews', id: saved.id })
+    await payload.delete({ collection: 'asset-vulnerability-reviews', id: otherReview.id })
   })
 
   it('authenticates a regenerated key saved through the REST update path', async () => {

@@ -18,6 +18,7 @@ import {
 } from '@/vulnerabilities/reviews'
 import { exportVulnerabilityAuditCSV } from '@/collections/VulnerabilityReports'
 import { ensureAdminRole } from '@/collections/UserRoles'
+import { mcpTools } from '@/mcp/tools'
 import ChangeSettingNotice from '@/components/Changes/ChangeSettingNotice'
 import type { Change, Site, User } from '@/payload-types'
 import { siteTypeID } from '../siteType'
@@ -176,6 +177,60 @@ afterAll(async () => {
 })
 
 describe('production changes', () => {
+  it('lets MCP read and edit only permitted change fields with a fresh revision', async () => {
+    await setEnabled(true)
+    const change = await draft()
+    const invoke = async (name: string, args: Record<string, unknown>, user = writer) => {
+      const tool = mcpTools.find((entry) => entry.name === name)
+      if (!tool) throw new Error(`Missing MCP tool ${name}`)
+      const result = await tool.handler(args, await createLocalReq({ user }, payload), undefined)
+      return JSON.parse(result.content[0].text)
+    }
+
+    expect((await invoke('listChanges', {})).docs.some(({ id }: Change) => id === change.id)).toBe(
+      true,
+    )
+    expect(await invoke('getChange', { changeID: change.id }, reader)).toMatchObject({
+      id: change.id,
+      revision: 1,
+    })
+    const updated = await invoke('updateChange', {
+      changeID: change.id,
+      revision: change.revision,
+      data: { title: 'Reviewed packaging plan', risk: 'medium' },
+    })
+    expect(updated).toMatchObject({ title: 'Reviewed packaging plan', risk: 'medium', revision: 2 })
+    await expect(
+      invoke('updateChange', {
+        changeID: change.id,
+        revision: change.revision,
+        data: { title: 'Stale plan' },
+      }),
+    ).rejects.toMatchObject({ status: 409 })
+    await expect(
+      invoke('updateChange', {
+        changeID: change.id,
+        revision: updated.revision,
+        data: { site: sibling.id },
+      }),
+    ).rejects.toThrow()
+    await expect(
+      invoke(
+        'updateChange',
+        {
+          changeID: change.id,
+          revision: updated.revision,
+          data: { title: 'Unauthorized plan' },
+        },
+        reader,
+      ),
+    ).rejects.toMatchObject({ status: 403 })
+    await setEnabled(false)
+    await expect(invoke('getChange', { changeID: change.id })).rejects.toMatchObject({
+      status: 403,
+    })
+  })
+
   it('creates one scoped draft Change for a confirmed finding, only while enabled', async () => {
     const cve = 'CVE-2099-8765'
     const review = await payload.create({

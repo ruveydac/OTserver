@@ -697,9 +697,11 @@ const runSync = async (
   if (!source || source === 'nvd') {
     const nvdState = record((await feedState(payload, 'nvd'))?.state) as Record<
       string,
-      { sha256?: string }
+      { applicabilityVersion?: number; sha256?: string }
     >
-    const state: Record<string, { sha256?: string }> = { ...nvdState }
+    const state: Record<string, { applicabilityVersion?: number; sha256?: string }> = {
+      ...nvdState,
+    }
     const nvdFailures: string[] = []
     const failedYears = new Set<number>()
     const allYears = Array.from(
@@ -714,7 +716,11 @@ const runSync = async (
           await feedText(fetchFeed, `${NVD_FEED_BASE_URL}/nvdcve-2.0-${year}.meta`),
         )
         await assertActive()
-        if (!meta.sha256 || state[year]?.sha256 === meta.sha256) continue
+        if (
+          !meta.sha256 ||
+          (state[year]?.sha256 === meta.sha256 && state[year]?.applicabilityVersion === 1)
+        )
+          continue
 
         const count = await importNvdFeed(
           await fetchFeed(`${NVD_FEED_BASE_URL}/nvdcve-2.0-${year}.json.gz`, {
@@ -724,7 +730,7 @@ const runSync = async (
           (documents) => upsertVulnerabilities(payload, documents),
         )
         loaded += count
-        state[year] = { sha256: meta.sha256 }
+        state[year] = { sha256: meta.sha256, applicabilityVersion: 1 }
         await logImport('nvd', `nvdcve-2.0-${year}`, count)
         await assertActive()
         // Persist each year as it lands. The initial 2002-onward import takes many minutes, and

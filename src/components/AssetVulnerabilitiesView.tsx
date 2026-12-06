@@ -8,7 +8,7 @@ import AssetVulnerabilityReviewActions from '@/components/AssetVulnerabilityRevi
 import { idOf } from '@/identity/access'
 import type { Asset } from '@/payload-types'
 import { loadAssetVulnerabilityReviews, NO_LONGER_MATCHES_MESSAGE } from '@/vulnerabilities/reviews'
-import { bySeverity } from '@/vulnerabilities/match'
+import { bySeverity, nvdApplicabilityIncomplete } from '@/vulnerabilities/match'
 
 import './AssetView/index.scss'
 
@@ -25,11 +25,12 @@ const AssetVulnerabilitiesView = async (props: DocumentViewServerProps) => {
   const canReview = Boolean(
     authorization.isAdmin || authorization.writableSiteIDs.includes(idOf(asset.site)),
   )
-  const { findings: allFindings, resolved } = await loadAssetVulnerabilityReviews(
-    props.payload,
-    asset,
-    { req: request },
-  )
+  const {
+    findings: allFindings,
+    potential,
+    resolved,
+  } = await loadAssetVulnerabilityReviews(props.payload, asset, { req: request })
+  const nvdIncomplete = await nvdApplicabilityIncomplete(props.payload, request)
   const findings = allFindings
     .slice()
     .sort(
@@ -42,6 +43,16 @@ const AssetVulnerabilitiesView = async (props: DocumentViewServerProps) => {
     (page - 1) * VULNERABILITY_PAGE_SIZE,
     page * VULNERABILITY_PAGE_SIZE,
   )
+  const requestedPotentialPage = Number(props.searchParams?.potentialPage)
+  const potentialPage =
+    Number.isSafeInteger(requestedPotentialPage) && requestedPotentialPage > 0
+      ? requestedPotentialPage
+      : 1
+  const potentialPages = Math.max(1, Math.ceil(potential.length / VULNERABILITY_PAGE_SIZE))
+  const visiblePotential = potential.slice(
+    (potentialPage - 1) * VULNERABILITY_PAGE_SIZE,
+    potentialPage * VULNERABILITY_PAGE_SIZE,
+  )
   const changeSite =
     canReview &&
     (visible.some((finding) => finding.status === 'confirmed') ||
@@ -49,7 +60,11 @@ const AssetVulnerabilitiesView = async (props: DocumentViewServerProps) => {
       ? await writableChangeSiteForAsset(request, idOf(asset.site))
       : undefined
   const cves = [
-    ...new Set([...visible.map(({ match }) => match.cve), ...resolved.map(({ cve }) => cve)]),
+    ...new Set([
+      ...visible.map(({ match }) => match.cve),
+      ...visiblePotential.map(({ match }) => match.cve),
+      ...resolved.map(({ cve }) => cve),
+    ]),
   ]
 
   const [feeds, vulnerabilities] = await Promise.all([
@@ -109,6 +124,12 @@ const AssetVulnerabilitiesView = async (props: DocumentViewServerProps) => {
         Catalog matches are unconfirmed until reviewed. OTserver does not probe devices for these
         vulnerabilities.
       </p>
+      {nvdIncomplete ? (
+        <p className="asset-view__warning" role="note">
+          Some NVD years need reimporting before automatic finding counts are complete. Review
+          potential matches as well as open findings.
+        </p>
+      ) : null}
 
       <div className="asset-view__grid">
         {feeds.docs.length ? (
@@ -249,6 +270,67 @@ const AssetVulnerabilitiesView = async (props: DocumentViewServerProps) => {
               </span>
               {page < pages ? (
                 <Link href={`${assetURL}/vulnerabilities?page=${page + 1}`}>Next →</Link>
+              ) : null}
+            </nav>
+          ) : null}
+        </section>
+
+        <section className="asset-view__section asset-view__section--wide" id="potential-matches">
+          <h2>Potential vulnerability matches</h2>
+          <p>
+            These candidates need product or version review and do not increase the open finding
+            count.
+          </p>
+          {visiblePotential.length ? (
+            <ul className="asset-view__vulnerabilities">
+              {visiblePotential.map(({ assetID, assetName, match, revision }) => (
+                <li key={`${assetID}:${match.cve}`}>
+                  <p className="asset-view__vulnerability-title">
+                    {title(match.cve)} · {assetName}
+                  </p>
+                  <p className="asset-view__match-reason">
+                    Catalog product {match.matchedVendor} {match.matchedProduct} · recorded{' '}
+                    {match.versionEvidence} {match.version} · affected versions {match.constraint}.
+                  </p>
+                  <p role="note">{match.reason}</p>
+                  <p>{details.get(match.cve)?.description || 'No description available.'}</p>
+                  {canReview ? (
+                    <AssetVulnerabilityReviewActions
+                      api={apiRoute}
+                      assetID={assetID}
+                      assetName={assetName}
+                      cve={match.cve}
+                      revision={revision}
+                      status="unconfirmed"
+                    />
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p>No potential matches need review.</p>
+          )}
+          {potentialPages > 1 ? (
+            <nav
+              aria-label="Potential vulnerability match pages"
+              className="asset-view__pagination"
+            >
+              {potentialPage > 1 ? (
+                <Link
+                  href={`${assetURL}/vulnerabilities?potentialPage=${potentialPage - 1}#potential-matches`}
+                >
+                  Previous
+                </Link>
+              ) : null}
+              <span>
+                Page {potentialPage} of {potentialPages}
+              </span>
+              {potentialPage < potentialPages ? (
+                <Link
+                  href={`${assetURL}/vulnerabilities?potentialPage=${potentialPage + 1}#potential-matches`}
+                >
+                  Next
+                </Link>
               ) : null}
             </nav>
           ) : null}

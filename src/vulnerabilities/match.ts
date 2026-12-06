@@ -1,4 +1,5 @@
 import type { CollectionBeforeChangeHook, Payload, PayloadRequest, TypedUser, Where } from 'payload'
+import { activeCatalog } from '../metadata/runtime'
 
 export * from './matching'
 import { MATCH_FIELDS, distinctive } from './matching'
@@ -16,7 +17,12 @@ import {
 } from './matching'
 
 export const vulnerabilityCandidateQuery = (asset: AssetMatchInput): Where | undefined => {
-  const productText = [text(asset.model), text(asset.operatingSystem), text(asset.catalogNumber)]
+  const productText = [
+    text(asset.model),
+    text(asset.operatingSystem),
+    text(asset.catalogNumber),
+    text(asset.orderNumber),
+  ]
     .filter(Boolean)
     .join(' ')
   const tokens = distinctive(searchTokens(productText))
@@ -24,6 +30,7 @@ export const vulnerabilityCandidateQuery = (asset: AssetMatchInput): Where | und
     normalizeKey(text(asset.model)),
     normalizeKey(text(asset.operatingSystem)),
     normalizeKey(text(asset.catalogNumber)),
+    normalizeKey(text(asset.orderNumber)),
   ].filter((key) => key.length > 1)
   if (!tokens.length && !keys.length) return undefined
   return {
@@ -34,7 +41,7 @@ export const vulnerabilityCandidateQuery = (asset: AssetMatchInput): Where | und
   }
 }
 
-export const findAssetVulnerabilities = async (
+export const findAllAssetVulnerabilities = async (
   payload: Payload,
   asset: AssetMatchInput,
   access: { req?: PayloadRequest; user?: TypedUser | null } = {},
@@ -43,9 +50,16 @@ export const findAssetVulnerabilities = async (
   if (!where) return []
 
   const user = access.req?.user ?? access.user
+  const active = await activeCatalog(payload, access.req)
+  const storedRevision = record(asset.metadataMatch).catalogRevision
+  const matchedAsset =
+    storedRevision === active.revision
+      ? asset
+      : { ...asset, metadataMatch: active.match(asset as Record<string, unknown>) }
   const matches: VulnerabilityMatch[] = []
   let after: string | undefined
-  for (let scanned = 0; scanned < MAX_CANDIDATES;) {
+  let scanned = 0
+  for (; scanned < MAX_CANDIDATES;) {
     const limit = Math.min(100, MAX_CANDIDATES - scanned)
     const result = await payload.find({
       collection: 'vulnerabilities',
@@ -60,17 +74,44 @@ export const findAssetVulnerabilities = async (
         cvssScore: true,
         cvssSeverity: true,
         knownExploited: true,
+        status: true,
       },
       sort: 'id',
       where: after ? { and: [where, { id: { greater_than: after } }] } : where,
     })
-    matches.push(...matchAssetVulnerabilities(asset, result.docs as VulnerabilityCandidate[]))
+    matches.push(
+      ...matchAssetVulnerabilities(matchedAsset, result.docs as VulnerabilityCandidate[]),
+    )
     scanned += result.docs.length
     if (result.docs.length < limit) break
     after = result.docs.at(-1)!.id
   }
+  if (after && matches.length && scanned === MAX_CANDIDATES)
+    return matches.map((match) => ({
+      ...match,
+      confidence: 'potential',
+      reason: 'Too many catalog candidates to evaluate for this asset.',
+    }))
   return matches
 }
+
+export const findAssetVulnerabilities = async (
+  payload: Payload,
+  asset: AssetMatchInput,
+  access: { req?: PayloadRequest; user?: TypedUser | null } = {},
+): Promise<VulnerabilityMatch[]> =>
+  (await findAllAssetVulnerabilities(payload, asset, access)).filter(
+    (match) => match.confidence !== 'potential',
+  )
+
+export const findPotentialAssetVulnerabilities = async (
+  payload: Payload,
+  asset: AssetMatchInput,
+  access: { req?: PayloadRequest; user?: TypedUser | null } = {},
+): Promise<VulnerabilityMatch[]> =>
+  (await findAllAssetVulnerabilities(payload, asset, access)).filter(
+    (match) => match.confidence === 'potential',
+  )
 
 type MatchCache = Map<string, Promise<VulnerabilityMatch[]>>
 
@@ -88,11 +129,11 @@ const cachedAssetVulnerabilityMatches = (
           Promise<VulnerabilityMatch[]>
         >()) as MatchCache)
       : undefined)
-  if (!cache) return findAssetVulnerabilities(payload, asset, access)
+  if (!cache) return findAllAssetVulnerabilities(payload, asset, access)
   const key = assetFingerprint(asset)
   const cached = cache.get(key)
   if (cached) return cached
-  const pending = findAssetVulnerabilities(payload, asset, access)
+  const pending = findAllAssetVulnerabilities(payload, asset, access)
   if (cache.size >= 1000) cache.delete(cache.keys().next().value!)
   cache.set(key, pending)
   return pending
@@ -129,6 +170,7 @@ export const findAssemblyVulnerabilityGroups = async (
   const groups: {
     asset: AssetMatchInput & { id?: string; name?: string }
     matches: VulnerabilityMatch[]
+    potential: VulnerabilityMatch[]
   }[] = []
   const pending = [asset]
   const visited = new Set<string>()
@@ -136,9 +178,11 @@ export const findAssemblyVulnerabilityGroups = async (
     const current = pending.shift()!
     if (current.id && visited.has(current.id)) continue
     if (current.id) visited.add(current.id)
+    const evaluated = await findAllAssetVulnerabilities(payload, current, access)
     groups.push({
       asset: current,
-      matches: await findAssetVulnerabilities(payload, current, access),
+      matches: evaluated.filter((match) => match.confidence !== 'potential'),
+      potential: evaluated.filter((match) => match.confidence === 'potential'),
     })
     if (!current.id) continue
     const installations = await payload.find({
@@ -175,7 +219,9 @@ export const countAssetVulnerabilities = async (
   asset: AssetMatchInput,
   access: { req?: PayloadRequest; user?: TypedUser | null } = {},
 ): Promise<number> => {
-  return (await cachedAssetVulnerabilityMatches(payload, asset, access)).length
+  return (await cachedAssetVulnerabilityMatches(payload, asset, access)).filter(
+    (match) => match.confidence !== 'potential',
+  ).length
 }
 
 type AssetReviewStatus = { asset: string | { id: string }; cve: string; status: string }
@@ -210,30 +256,41 @@ const findReviewsForAssets = async (
   return reviews
 }
 
-export const countOpenAssetVulnerabilities = async (
+const countAssetVulnerabilityTotals = async (
   payload: Payload,
   asset: AssetMatchInput & { id?: string; lifecycle?: string | null },
   access: { req?: PayloadRequest; user?: TypedUser | null } = {},
   matchCache?: MatchCache,
   reviewStatuses?: AssetReviewStatus[],
-): Promise<number> => {
-  if (asset.lifecycle === 'merged') return 0
+): Promise<{ open: number; potential: number }> => {
+  if (asset.lifecycle === 'merged') return { open: 0, potential: 0 }
   const matches = await cachedAssetVulnerabilityMatches(payload, asset, access, matchCache)
-  if (!asset.id) return matches.length
-  const reviews = reviewStatuses ?? (await findReviewsForAssets(payload, [asset.id], access))
+  const reviews = asset.id
+    ? (reviewStatuses ?? (await findReviewsForAssets(payload, [asset.id], access)))
+    : []
   const assetReviews = reviews.filter(
     (review) =>
       String(typeof review.asset === 'object' ? review.asset.id : review.asset) === asset.id,
   )
   const statuses = new Map(assetReviews.map(({ cve, status }) => [cve, status]))
-  const matched = new Set(matches.map(({ cve }) => cve))
-  let count = matches.filter(
+  const supported = matches.filter((match) => match.confidence !== 'potential')
+  const potential = matches.filter(
+    ({ cve, confidence }) => confidence === 'potential' && !statuses.has(cve),
+  ).length
+  const matched = new Set(supported.map(({ cve }) => cve))
+  let open = supported.filter(
     ({ cve }) => !['dismissed', 'resolved'].includes(statuses.get(cve) || ''),
   ).length
   for (const { cve, status } of assetReviews)
-    if (status === 'confirmed' && !matched.has(cve)) count += 1
-  return count
+    if (status === 'confirmed' && !matched.has(cve)) open += 1
+  return { open, potential }
 }
+
+export const countOpenAssetVulnerabilities = async (
+  payload: Payload,
+  asset: AssetMatchInput & { id?: string; lifecycle?: string | null },
+  access: { req?: PayloadRequest; user?: TypedUser | null } = {},
+): Promise<number> => (await countAssetVulnerabilityTotals(payload, asset, access)).open
 
 export const catalogIsLoaded = async (payload: Payload, req?: PayloadRequest): Promise<boolean> => {
   const cached = req?.context.vulnerabilityCatalogReady
@@ -257,29 +314,47 @@ export const catalogIsLoaded = async (payload: Payload, req?: PayloadRequest): P
   return loaded
 }
 
+export const nvdApplicabilityIncomplete = async (
+  payload: Payload,
+  req?: PayloadRequest,
+): Promise<boolean> => {
+  const result = await payload.find({
+    collection: 'vulnerability-feeds',
+    depth: 0,
+    limit: 1,
+    overrideAccess: true,
+    req,
+    select: { state: true },
+    where: { source: { equals: 'nvd' } },
+  })
+  const years = Object.values(record(result.docs[0]?.state))
+  return years.some((year) => record(year).sha256 && record(year).applicabilityVersion !== 1)
+}
+
 export const refreshAssetVulnerabilityCount = async (
   payload: Payload,
   asset: AssetMatchInput & {
     id: string
     lifecycle?: string | null
     vulnerabilityCount?: number | null
+    potentialVulnerabilityCount?: number | null
   },
   req: PayloadRequest,
 ) => {
   if (asset.lifecycle !== 'merged' && !(await catalogIsLoaded(payload, req))) return
-  const count = await countOpenAssetVulnerabilities(payload, asset, { req })
-  if ((asset.vulnerabilityCount ?? null) === count) return
+  const { open, potential } = await countAssetVulnerabilityTotals(payload, asset, { req })
+  if (asset.vulnerabilityCount === open && asset.potentialVulnerabilityCount === potential) return
   await payload.update({
     collection: 'assets',
     id: asset.id,
-    data: { vulnerabilityCount: count },
+    data: { vulnerabilityCount: open, potentialVulnerabilityCount: potential },
     context: { vulnerabilityCountSync: true },
     overrideAccess: true,
     req,
   })
 }
 
-/** Keeps the stored open-finding count in sync with asset metadata. */
+/** Keeps the stored finding counts in sync with asset metadata. */
 export const assignVulnerabilityCount: CollectionBeforeChangeHook = async ({
   context,
   data,
@@ -294,9 +369,11 @@ export const assignVulnerabilityCount: CollectionBeforeChangeHook = async ({
     const value = Object.hasOwn(data, field) ? data[field] : originalDoc?.[field]
     if (typeof value === 'string') asset[field] = value
   }
+  asset.metadataMatch = data.metadataMatch ?? originalDoc?.metadataMatch
+  asset.osAccuracy = data.osAccuracy ?? originalDoc?.osAccuracy
   if (typeof data.lifecycle === 'string' || originalDoc?.lifecycle)
     asset.lifecycle = data.lifecycle || originalDoc?.lifecycle
-  data.vulnerabilityCount = await countOpenAssetVulnerabilities(
+  const { open, potential } = await countAssetVulnerabilityTotals(
     req.payload,
     {
       ...asset,
@@ -304,10 +381,12 @@ export const assignVulnerabilityCount: CollectionBeforeChangeHook = async ({
     },
     { req },
   )
+  data.vulnerabilityCount = open
+  data.potentialVulnerabilityCount = potential
   return data
 }
 
-/** Recomputes every asset count after the catalog changed; writes only real differences. */
+/** Recomputes asset counts after the catalog changed; writes only real differences. */
 export const recountAssetVulnerabilities = async (
   payload: Payload,
   req?: PayloadRequest,
@@ -329,12 +408,20 @@ export const recountAssetVulnerabilities = async (
       select: {
         firmwareVersion: true,
         hardwareVersion: true,
+        metadataMatch: true,
         model: true,
         catalogNumber: true,
+        orderNumber: true,
+        partNumber: true,
+        productFamily: true,
         operatingSystem: true,
+        operatingSystemVendor: true,
+        osAccuracy: true,
+        softwareVersion: true,
         vendor: true,
         lifecycle: true,
         vulnerabilityCount: true,
+        potentialVulnerabilityCount: true,
       },
     })
 
@@ -342,7 +429,7 @@ export const recountAssetVulnerabilities = async (
       const fingerprint = assetFingerprint(asset)
       let pendingMatches = matches.get(fingerprint)
       if (!pendingMatches) {
-        pendingMatches = findAssetVulnerabilities(payload, asset)
+        pendingMatches = findAllAssetVulnerabilities(payload, asset)
         if (matches.size >= 1000) matches.delete(matches.keys().next().value!)
         matches.set(fingerprint, pendingMatches)
       }
@@ -353,19 +440,20 @@ export const recountAssetVulnerabilities = async (
       req ? { req } : {},
     )
     for (const asset of result.docs) {
-      const count = await countOpenAssetVulnerabilities(
+      const { open, potential } = await countAssetVulnerabilityTotals(
         payload,
         { ...asset, id: asset.id },
         req ? { req } : {},
         matches,
         pageReviews,
       )
-      if ((asset.vulnerabilityCount ?? null) === count) continue
+      if (asset.vulnerabilityCount === open && asset.potentialVulnerabilityCount === potential)
+        continue
 
       await payload.update({
         collection: 'assets',
         context: { vulnerabilityCountSync: true },
-        data: { vulnerabilityCount: count },
+        data: { vulnerabilityCount: open, potentialVulnerabilityCount: potential },
         id: asset.id,
         overrideAccess: true,
         req,

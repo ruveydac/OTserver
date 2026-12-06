@@ -15,7 +15,7 @@ import { loadAssetPanel } from '@/application/assetPanel'
 import { canUseChanges } from '@/application/changeScope'
 import type { Asset, AssetObservation, AuditLog, TopologyLink } from '@/payload-types'
 import type { VulnerabilityMatch } from '@/vulnerabilities/matching'
-import { bySeverity } from '@/vulnerabilities/match'
+import { bySeverity, nvdApplicabilityIncomplete } from '@/vulnerabilities/match'
 import { documentClientProps } from '@/integrations/payload/admin'
 import { purdueLabel } from '@/domain/purdue'
 import { getAuthorization } from '@/access/authorization'
@@ -443,6 +443,7 @@ const AssetView = async (props: DocumentViewServerProps) => {
     observations,
     topologyLinks,
     vulnerabilityFindings,
+    potentialVulnerabilities,
     resolvedVulnerabilities,
     endpointCount,
     portObservations,
@@ -461,6 +462,8 @@ const AssetView = async (props: DocumentViewServerProps) => {
   })
 
   const request = props.initPageResult.req
+  const nvdIncomplete =
+    selectedTab === 'security' && (await nvdApplicabilityIncomplete(props.payload, request))
   const showChanges = selectedTab === 'overview' && (await canUseChanges(request))
   const metadataSnapshot =
     selectedTab === 'connected' ? await activeCatalog(props.payload, request) : undefined
@@ -1080,6 +1083,12 @@ const AssetView = async (props: DocumentViewServerProps) => {
 
   const security = (
     <>
+      {nvdIncomplete ? (
+        <p className="asset-view__warning" role="note">
+          Some NVD years need reimporting before automatic finding counts are complete. Review
+          potential matches as well as open findings.
+        </p>
+      ) : null}
       <section className="asset-view__section asset-view__section--wide">
         <div className="asset-view__section-heading">
           <h2>Open vulnerability severity</h2>
@@ -1240,6 +1249,27 @@ const AssetView = async (props: DocumentViewServerProps) => {
           Catalog matches are unconfirmed until reviewed. The asset was not probed for a
           vulnerability. Dismissed and resolved findings are excluded from these counts.
         </p>
+      </section>
+      <section className="asset-view__section asset-view__section--wide">
+        <h2>Potential vulnerability matches</h2>
+        <p>
+          Product identity or version evidence needs review. These candidates are not counted as
+          open findings.
+        </p>
+        {potentialVulnerabilities.length ? (
+          <ul className="asset-view__vulnerabilities">
+            {potentialVulnerabilities.slice(0, 25).map(({ assetID, assetName, match }) => (
+              <li key={`${assetID}:${match.cve}`}>
+                <Link href={`${assetURL}/vulnerabilities#potential-matches`}>
+                  {match.cve} on {assetName}
+                </Link>
+                <p>{match.reason}</p>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p>No potential matches need review.</p>
+        )}
       </section>
       <Section
         details={[
