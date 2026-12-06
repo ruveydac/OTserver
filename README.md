@@ -128,11 +128,12 @@ and resolve the vulnerability. CSV downloads also work via `GET /api/assets/expo
 `GET /api/assets/export-vulnerability-audit-csv` with normal user authentication and site scope.
 
 MCP is off by default. An administrator can enable it under **Settings > Application settings >
-Enable MCP access**, then create a key under **Settings > MCP keys** for a selected user and allow
-**Find** for assets and/or sites on that key. Connect an MCP client to `https://<your-host>/api/mcp`
-using `Authorization: Bearer <MCP key>`. Only read tools are available, and reads follow the key
-owner's current site permissions. Disable MCP in Application settings to reject new MCP requests,
-or delete a key to revoke that client. Use HTTPS and store keys securely.
+Enable MCP access**, then create a record under **Settings > MCP keys** for a selected user. Save the
+record before generating its API key on the edit page. Assets, sites, and the vulnerability tool are
+allowed on new keys by default; uncheck permissions to restrict a key. Connect an MCP client to
+`https://<your-host>/api/mcp` using `Authorization: Bearer <MCP key>`. Only read tools are available,
+and reads follow the key owner's current site permissions. Disable MCP in Application settings to
+reject new MCP requests, or delete a key to revoke that client. Use HTTPS and store keys securely.
 
 ### Firewall rules
 

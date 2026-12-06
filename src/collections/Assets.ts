@@ -22,6 +22,7 @@ import { identityAction, migrateIdentity } from '../identity/actions'
 import { releaseDeletedAssetBindings } from '../identity/deletion'
 import { purdueLevels } from '../domain/purdue'
 import { vulnerabilityReviewAction } from '../vulnerabilities/reviews'
+import { assetVulnerabilitiesEndpoint } from '../vulnerabilities/read'
 import { matchAssetMetadata } from '../metadata/runtime'
 import { assignAssetTagsBeforeChange } from '../tags/assign'
 import { bulkManualAssetTags } from '../tags/actions'
@@ -121,6 +122,7 @@ export const Assets: CollectionConfig = {
     { handler: saveInventoryReview('assets'), method: 'post', path: '/:id/inventory-review' },
     { handler: identityAction, method: 'post', path: '/:id/identity' },
     { handler: vulnerabilityReviewAction, method: 'post', path: '/:id/vulnerability-review' },
+    { handler: assetVulnerabilitiesEndpoint, method: 'get', path: '/:id/vulnerabilities' },
     { handler: bulkManualAssetTags, method: 'post', path: '/bulk-tags' },
     { handler: migrateIdentity, method: 'post', path: '/migrate-identity' },
     {

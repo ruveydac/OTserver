@@ -29,11 +29,21 @@ const LifecycleReviewNavLink = () => {
 
   return createPortal(
     <>
-      <Link className="nav__link" href={href} prefetch={false}>
+      <Link
+        aria-current={pathname === href ? 'page' : undefined}
+        className="nav__link"
+        href={href}
+        prefetch={false}
+      >
         {pathname === href && <div className="nav__link-indicator" />}
         <span className="nav__link-label">Lifecycle review</span>
       </Link>
-      <Link className="nav__link" href={`${admin}/reports`} prefetch={false}>
+      <Link
+        aria-current={pathname === `${admin}/reports` ? 'page' : undefined}
+        className="nav__link"
+        href={`${admin}/reports`}
+        prefetch={false}
+      >
         {pathname === `${admin}/reports` && <div className="nav__link-indicator" />}
         <span className="nav__link-label">Reports</span>
       </Link>

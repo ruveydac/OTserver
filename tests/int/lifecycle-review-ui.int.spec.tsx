@@ -3,9 +3,11 @@
 import { act, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import Link from 'next/link'
 import ReviewForm from '../../src/components/LifecycleReviewView/ReviewForm'
 import SitePicker from '../../src/components/LifecycleReviewView/SitePicker'
 import LifecycleReviewNavLink from '../../src/components/LifecycleReviewNavLink'
+import { NavGroup } from '../../node_modules/@payloadcms/ui/dist/elements/NavGroup/index.js'
 
 const navigation = vi.hoisted(() => ({ pathname: '/admin/lifecycle-review' }))
 vi.mock('next/navigation', () => ({ usePathname: () => navigation.pathname }))
@@ -14,12 +16,14 @@ vi.mock('next/link', () => ({
     children,
     className,
     href,
+    'aria-current': ariaCurrent,
   }: {
     children: ReactNode
     className?: string
     href: string
+    'aria-current'?: 'page'
   }) => (
-    <a className={className} href={href}>
+    <a aria-current={ariaCurrent} className={className} href={href}>
       {children}
     </a>
   ),
@@ -105,7 +109,6 @@ vi.mock('@payloadcms/ui', async () => ({
 
 let root: Root
 let container: HTMLDivElement
-let inventoryNav: HTMLDivElement | undefined
 const row = {
   asset: {
     id: 'asset-1',
@@ -224,8 +227,6 @@ const chooseSuggestion = async (name: string, label: string) => {
 afterEach(async () => {
   await act(async () => root.unmount())
   container.remove()
-  inventoryNav?.remove()
-  inventoryNav = undefined
   vi.unstubAllGlobals()
   navigation.pathname = '/admin/lifecycle-review'
 })
@@ -1236,27 +1237,49 @@ describe('lifecycle review form', () => {
     )
     expect(container.textContent).toContain('Change site')
 
-    inventoryNav = document.createElement('div')
-    inventoryNav.id = 'nav-group-OT inventory'
-    const inventoryContent = document.createElement('div')
-    inventoryContent.className = 'nav-group__content'
-    inventoryNav.append(inventoryContent)
-    document.body.append(inventoryNav)
-
-    await act(async () => root.render(<LifecycleReviewNavLink />))
+    const renderNavigation = async () =>
+      act(async () =>
+        root.render(
+          <>
+            <NavGroup label="OT inventory">
+              <Link className="nav__link" href="/admin/collections/assets">
+                Assets
+              </Link>
+            </NavGroup>
+            <LifecycleReviewNavLink />
+          </>,
+        ),
+      )
+    await renderNavigation()
+    const inventoryGroup = document.getElementById('nav-group-OT inventory')!
+    const inventoryContent = inventoryGroup.querySelector('.nav-group__content')!
+    expect([...inventoryContent.querySelectorAll('a')].map((link) => link.textContent)).toEqual([
+      'Assets',
+      'Lifecycle review',
+      'Reports',
+    ])
     expect(inventoryContent.querySelector('a[href="/admin/lifecycle-review"]')?.textContent).toBe(
       'Lifecycle review',
     )
     expect(inventoryContent.querySelector('a[href="/admin/reports"]')?.textContent).toBe('Reports')
+    expect(
+      inventoryContent
+        .querySelector('a[href="/admin/lifecycle-review"]')
+        ?.getAttribute('aria-current'),
+    ).toBe('page')
     expect(inventoryContent.querySelector('.nav__link-indicator')).not.toBeNull()
     navigation.pathname = '/admin/reports'
-    await act(async () => root.render(<LifecycleReviewNavLink />))
+    await renderNavigation()
     expect(
       inventoryContent.querySelector('a[href="/admin/reports"] .nav__link-indicator'),
     ).not.toBeNull()
+    expect(
+      inventoryContent.querySelector('a[href="/admin/reports"]')?.getAttribute('aria-current'),
+    ).toBe('page')
     navigation.pathname = '/admin/assets'
-    await act(async () => root.render(<LifecycleReviewNavLink />))
+    await renderNavigation()
     expect(inventoryContent.querySelector('.nav__link-indicator')).toBeNull()
+    expect(inventoryContent.querySelector('a[aria-current]')).toBeNull()
   })
 
   it('saves a completed human review and navigates to the next record', async () => {

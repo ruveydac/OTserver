@@ -1835,7 +1835,7 @@ export interface VulnerabilityFeed {
   createdAt: string;
 }
 /**
- * API keys control which collections, resources, tools, and prompts MCP clients can access
+ * Create the MCP key record first, then generate its API key on the saved record.
  *
  * This interface was referenced by `Config`'s JSON-Schema
  * via the `definition` "payload-mcp-api-keys".
@@ -1847,7 +1847,7 @@ export interface PayloadMcpApiKey {
    */
   user: string | User;
   /**
-   * A useful label for the API key.
+   * Enable MCP in Application settings, then connect your client to https://YOUR_OTSERVER_HOST/api/mcp (POST) with Authorization: Bearer <key>. Allow the read tools below.
    */
   label?: string | null;
   /**
@@ -1865,6 +1865,12 @@ export interface PayloadMcpApiKey {
      * Allow clients to find sites.
      */
     find?: boolean | null;
+  };
+  'payload-mcp-tool'?: {
+    /**
+     * Read open findings and resolved vulnerability history for an accessible asset and its installed modules.
+     */
+    getAssetVulnerabilities?: boolean | null;
   };
   updatedAt: string;
   createdAt: string;
@@ -3080,6 +3086,11 @@ export interface PayloadMcpApiKeysSelect<T extends boolean = true> {
     | T
     | {
         find?: T;
+      };
+  'payload-mcp-tool'?:
+    | T
+    | {
+        getAssetVulnerabilities?: T;
       };
   updatedAt?: T;
   createdAt?: T;

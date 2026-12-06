@@ -79,6 +79,15 @@ curl "$OTSERVER_URL/api/assets?limit=10&page=1" \\
   --data-urlencode 'where[site][equals]=SITE_ID' \\
   --data-urlencode 'limit=10' \\
   --data-urlencode 'page=1'`}</pre>
+          <h2>Asset vulnerabilities</h2>
+          <p>
+            Read open findings and resolved history for an asset and its active installed modules.
+            Each finding includes its CVE, matched version evidence, and review status. Dismissed
+            findings are excluded. The asset must be in a site you can read; this is passive catalog
+            evidence, not a device test.
+          </p>
+          <pre>{`curl "$OTSERVER_URL/api/assets/ASSET_ID/vulnerabilities" \\
+  -H "Authorization: JWT $TOKEN"`}</pre>
           <h2>Create an asset</h2>
           <p>
             A write-enabled role can create an asset in a writable site. Select an existing asset

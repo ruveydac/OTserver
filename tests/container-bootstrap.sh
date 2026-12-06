@@ -154,6 +154,7 @@ done
 
 "$RUNTIME" exec --interactive "$APP" node --import tsx --input-type=module <<'NODE'
 import assert from 'node:assert/strict'
+import { createHmac, randomUUID } from 'node:crypto'
 import { getPayload } from 'payload'
 import config from './src/payload.config.ts'
 import { systemRequest } from './src/integrations/payload/requests.ts'
@@ -240,6 +241,68 @@ try {
     id: currentUser.user.id,
     depth: 0,
     overrideAccess: true,
+  })
+  assert.equal((await payload.findGlobal({ slug: 'application-settings' })).mcpEnabled, false)
+  await payload.updateGlobal({
+    slug: 'application-settings',
+    data: { mcpEnabled: true },
+    overrideAccess: false,
+    user,
+  })
+  const createKeyAccess = await json('/api/payload-mcp-api-keys/access', {
+    method: 'POST',
+    headers: { ...authorization, 'Content-Type': 'application/json' },
+    body: '{}',
+  })
+  assert.notEqual(createKeyAccess.fields.apiKey.create, true)
+  const mcpKey = randomUUID()
+  const keyResponse = await fetch(`${baseURL}/api/payload-mcp-api-keys`, {
+    method: 'POST',
+    headers: { ...authorization, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ user: user.id, label: 'Container smoke key' }),
+  })
+  assert.ok(keyResponse.ok, `MCP key creation returned ${keyResponse.status}`)
+  const keyDoc = (await keyResponse.json()).doc
+  assert.equal(keyDoc.enableAPIKey, true)
+  assert.equal(keyDoc.assets.find, true)
+  assert.equal(keyDoc.sites.find, true)
+  assert.equal(keyDoc['payload-mcp-tool'].getAssetVulnerabilities, true)
+  const editKeyAccess = await json(`/api/payload-mcp-api-keys/access/${keyDoc.id}`, {
+    method: 'POST',
+    headers: { ...authorization, 'Content-Type': 'application/json' },
+    body: '{}',
+  })
+  assert.equal(editKeyAccess.fields.apiKey.update, true)
+  const mcpRequest = () => fetch(`${baseURL}/api/mcp`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${mcpKey}`,
+      'Content-Type': 'application/json',
+      Accept: 'application/json, text/event-stream',
+    },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+  })
+  assert.equal((await mcpRequest()).status, 401)
+  const generated = await fetch(`${baseURL}/api/payload-mcp-api-keys/${keyDoc.id}`, {
+    method: 'PATCH',
+    headers: { ...authorization, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ apiKey: mcpKey, enableAPIKey: true }),
+  })
+  assert.ok(generated.ok, `MCP key generation returned ${generated.status}`)
+  const storedKey = await payload.db.collections['payload-mcp-api-keys'].collection.findOne({
+    apiKeyIndex: createHmac('sha256', payload.secret).update(mcpKey).digest('hex'),
+  })
+  assert.equal(payload.decrypt(storedKey.apiKey), mcpKey)
+  const mcpResponse = await mcpRequest()
+  assert.equal(mcpResponse.status, 200, `MCP responded with ${mcpResponse.status}`)
+  const toolList = await mcpResponse.text()
+  for (const tool of ['findAssets', 'findSites', 'getAssetVulnerabilities'])
+    assert.ok(toolList.includes(tool), `Missing MCP tool ${tool}`)
+  await payload.updateGlobal({
+    slug: 'application-settings',
+    data: { mcpEnabled: false },
+    overrideAccess: false,
+    user,
   })
   const site = await payload.create({
     collection: 'sites',

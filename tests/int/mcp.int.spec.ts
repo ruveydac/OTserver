@@ -16,7 +16,11 @@ describe('MCP inventory access', () => {
   let originalEnabled: boolean | null | undefined
   const sites: string[] = []
   const assets: string[] = []
+  let vulnerabilityID: string
+  const cve = 'CVE-2099-08123'
   const key = randomUUID()
+  const adminKey = randomUUID()
+  const readerKey = randomUUID()
   const visibleName = `MCP visible ${randomUUID()}`
   const hiddenName = `MCP hidden ${randomUUID()}`
 
@@ -71,6 +75,20 @@ describe('MCP inventory access', () => {
     expect(
       payload.config.collections.find(({ slug }) => slug === 'payload-mcp-api-keys')?.labels.plural,
     ).toBe('MCP keys')
+    const keyCollection = payload.config.collections.find(
+      ({ slug }) => slug === 'payload-mcp-api-keys',
+    )
+    expect(keyCollection?.admin?.description).toContain('generate its API key on the saved record')
+    const apiKeyField = keyCollection?.fields.find(
+      (field) => 'name' in field && field.name === 'apiKey',
+    )
+    if (apiKeyField?.type !== 'text') throw new Error('MCP API key field is missing.')
+    expect(await apiKeyField.access?.create?.({} as never)).toBe(false)
+    expect(
+      JSON.stringify(
+        keyCollection?.fields.find((field) => 'name' in field && field.name === 'label'),
+      ),
+    ).toContain('Authorization: Bearer <key>')
     originalEnabled = (await payload.findGlobal({ slug: 'application-settings' })).mcpEnabled
     const type = await siteTypeID(payload)
     for (const name of ['Allowed', 'Other']) {
@@ -92,7 +110,9 @@ describe('MCP inventory access', () => {
     const admin = await payload.create({
       collection: 'users',
       data: {
+        apiKey: adminKey,
         email: `mcp-admin-${randomUUID()}@example.test`,
+        enableAPIKey: true,
         password: randomUUID(),
         role: adminRole.id,
       },
@@ -101,7 +121,9 @@ describe('MCP inventory access', () => {
     const reader = await payload.create({
       collection: 'users',
       data: {
+        apiKey: readerKey,
         email: `mcp-reader-${randomUUID()}@example.test`,
+        enableAPIKey: true,
         password: randomUUID(),
         role: roleID,
       },
@@ -114,10 +136,38 @@ describe('MCP inventory access', () => {
     ] as const) {
       const asset = await payload.create({
         collection: 'assets',
-        data: { name, site, assetClass, status: 'unknown' },
+        data: {
+          name,
+          site,
+          assetClass,
+          status: 'unknown',
+          vendor: 'Siemens',
+          model: 'SIMATIC S7-1500',
+          firmwareVersion: '2.5',
+        },
       })
       assets.push(asset.id)
     }
+    vulnerabilityID = (
+      await payload.create({
+        collection: 'vulnerabilities',
+        data: {
+          cve,
+          products: ['simatics71500firmware'],
+          productTokens: ['simatic', 's7', '1500'],
+          affected: [
+            {
+              part: 'a',
+              vendor: 'siemens',
+              product: 'simatic_s7-1500_firmware',
+              version: '*',
+              versionStartIncluding: '2.0',
+              versionEndExcluding: '3.0',
+            },
+          ],
+        },
+      })
+    ).id
     await payload.updateGlobal({
       slug: 'application-settings',
       data: { mcpEnabled: false },
@@ -135,6 +185,8 @@ describe('MCP inventory access', () => {
       })
     }
     if (keyID) await payload.delete({ collection: 'payload-mcp-api-keys', id: keyID })
+    if (vulnerabilityID)
+      await payload.delete({ collection: 'vulnerabilities', id: vulnerabilityID })
     for (const id of assets) await payload.delete({ collection: 'assets', id })
     if (readerID) await payload.delete({ collection: 'users', id: readerID })
     if (adminID) await payload.delete({ collection: 'users', id: adminID })
@@ -167,16 +219,18 @@ describe('MCP inventory access', () => {
       data: {
         user: readerID,
         apiKey: key,
-        enableAPIKey: true,
         label: 'Site reader',
-        assets: { find: true },
-        sites: { find: true },
       },
       overrideAccess: false,
       user: admin,
     })
     keyID = created.id
     expect(created.user).toMatchObject({ id: readerID })
+    expect(created.enableAPIKey).toBe(true)
+    expect(created.assets).toMatchObject({ find: true })
+    expect(created.sites).toMatchObject({ find: true })
+    expect(created['payload-mcp-tool']).toMatchObject({ getAssetVulnerabilities: true })
+    expect(created.hasAPIKey).not.toBe(true)
     await expect(
       payload.find({ collection: 'payload-mcp-api-keys', overrideAccess: false, user: reader }),
     ).rejects.toMatchObject({ status: 403 })
@@ -204,6 +258,14 @@ describe('MCP inventory access', () => {
     })
     await expect(callMcp()).rejects.toMatchObject({ status: 401 })
     await expect(callMcp('Bearer not-a-key')).rejects.toMatchObject({ status: 401 })
+    await expect(callMcp(`Bearer ${key}`)).rejects.toMatchObject({ status: 401 })
+    await payload.update({
+      collection: 'payload-mcp-api-keys',
+      id: keyID,
+      data: { apiKey: key, enableAPIKey: true },
+      overrideAccess: false,
+      user: admin,
+    })
 
     const listed = await callMcp(`Bearer ${key}`)
     expect(listed.status).toBe(200)
@@ -211,6 +273,7 @@ describe('MCP inventory access', () => {
     const listing = await listed.text()
     expect(listing).toContain('findAssets')
     expect(listing).toContain('findSites')
+    expect(listing).toContain('getAssetVulnerabilities')
     expect(listing).not.toContain('createAssets')
     expect(listing).not.toContain('findUsers')
 
@@ -223,6 +286,18 @@ describe('MCP inventory access', () => {
     expect(result).toContain(visibleName)
     expect(result).not.toContain(hiddenName)
 
+    const accessible = await callMcp(`Bearer ${key}`, 'tools/call', {
+      name: 'getAssetVulnerabilities',
+      arguments: { assetID: assets[0] },
+    })
+    expect(accessible.status).toBe(200)
+    expect(await accessible.text()).toContain(cve)
+    const inaccessible = await callMcp(`Bearer ${key}`, 'tools/call', {
+      name: 'getAssetVulnerabilities',
+      arguments: { assetID: assets[1] },
+    })
+    expect(await inaccessible.text()).not.toContain(cve)
+
     await payload.updateGlobal({
       slug: 'application-settings',
       data: { mcpEnabled: false },
@@ -230,5 +305,73 @@ describe('MCP inventory access', () => {
       user: admin,
     })
     await expect(callMcp(`Bearer ${key}`)).rejects.toMatchObject({ status: 401 })
+  })
+
+  it('authenticates a regenerated key saved through the REST update path', async () => {
+    const request = (apiKey: string | null) =>
+      handleEndpoints({
+        config: payload.config,
+        path: `/api/payload-mcp-api-keys/${keyID}`,
+        request: new Request(`http://localhost/api/payload-mcp-api-keys/${keyID}`, {
+          method: 'PATCH',
+          headers: {
+            Authorization: `users API-Key ${adminKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ apiKey, enableAPIKey: true }),
+        }),
+      })
+    expect((await request('short-key-12')).status).toBe(400)
+    const admin = await payload.findByID({ collection: 'users', id: adminID })
+    await payload.updateGlobal({
+      slug: 'application-settings',
+      data: { mcpEnabled: true },
+      overrideAccess: false,
+      user: admin,
+    })
+    expect((await callMcp(`Bearer ${key}`)).status).toBe(200)
+
+    const nextKey = randomUUID()
+    const response = await request(nextKey)
+    expect(response.status).toBe(200)
+    await expect(callMcp(`Bearer ${key}`)).rejects.toMatchObject({ status: 401 })
+    expect((await callMcp(`Bearer ${nextKey}`)).status).toBe(200)
+    const http = await handleEndpoints({
+      config: payload.config,
+      path: '/api/mcp',
+      request: new Request('http://localhost/api/mcp', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${nextKey}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+      }),
+    })
+    expect(http.status).toBe(200)
+    expect(await http.text()).toContain('findAssets')
+    expect((await request(null)).status).toBe(200)
+    await expect(callMcp(`Bearer ${nextKey}`)).rejects.toMatchObject({ status: 401 })
+  })
+
+  it('serves per-asset vulnerability reads only to users with access to that site', async () => {
+    const read = (id: string, authorization?: string) =>
+      handleEndpoints({
+        config: payload.config,
+        path: `/api/assets/${id}/vulnerabilities`,
+        request: new Request(`http://localhost/api/assets/${id}/vulnerabilities`, {
+          headers: authorization ? { Authorization: authorization } : {},
+        }),
+      })
+    expect((await read(assets[0])).status).toBe(401)
+    expect((await read(assets[0], `payload-mcp-api-keys API-Key ${key}`)).status).toBe(401)
+    const authorized = await read(assets[0], `users API-Key ${readerKey}`)
+    expect(authorized.status).toBe(200)
+    expect(await authorized.json()).toMatchObject({
+      findings: [{ assetID: assets[0], match: { cve } }],
+      resolved: [],
+    })
+    expect((await read(assets[1], `users API-Key ${readerKey}`)).status).toBe(404)
   })
 })

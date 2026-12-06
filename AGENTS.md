@@ -224,7 +224,8 @@ The scanner-source fallback is low quality. User-entered import overrides are hu
   Enforce that switch on every MCP request, without caching. The pinned Payload MCP plugin exposes
   only read tools for assets and sites. Only administrators issue and revoke audited MCP keys;
   keys may belong to site-scoped users, and reads must enforce the current owner's Payload access.
-  Do not expose configuration, scanner, import, or write tools through MCP by default.
+  Do not expose configuration, scanner, import, or write tools through MCP by default. New keys
+  allow the offered read tools by default; generate a key only after its record is saved.
 - Otter enrollment tokens are single-use, short-lived digests; machine credentials are hashed,
   expiring, and revocable. SNMP/OPC UA credentials are encrypted with
   `OTSERVER_OTTER_ENCRYPTION_KEY` and must never be returned to ordinary profile reads or logged.
