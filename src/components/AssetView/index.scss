@@ -499,6 +499,75 @@
     }
   }
 
+  &__review-queue {
+    background: var(--theme-elevation-50);
+
+    &--pending {
+      border-color: var(--theme-warning-700);
+    }
+
+    h2 {
+      font-size: 1.15rem;
+    }
+
+    p {
+      margin: 0.6rem 0;
+    }
+  }
+
+  &__review-preview {
+    list-style: none;
+    margin: 0.6rem 0;
+    padding: 0;
+
+    li {
+      border-top: 1px solid var(--theme-elevation-200);
+      display: grid;
+      gap: 0.2rem;
+      overflow-wrap: anywhere;
+      padding: 0.5rem 0;
+    }
+
+    li span:last-child {
+      color: var(--theme-elevation-700);
+      font-size: 0.85rem;
+    }
+  }
+
+  &__review-link,
+  &__review-queue a,
+  &__review-jump a {
+    align-items: center;
+    display: inline-flex;
+    min-height: 44px;
+  }
+
+  &__review-jump {
+    grid-column: 1 / -1;
+    margin: 0;
+  }
+
+  &__advisory {
+    overflow-wrap: anywhere;
+
+    summary {
+      cursor: pointer;
+      min-height: 44px;
+      padding: 0.5rem 0;
+      width: fit-content;
+
+      &:focus-visible {
+        outline: 2px solid var(--theme-text);
+        outline-offset: 3px;
+      }
+    }
+  }
+
+  #potential-matches,
+  #open-findings {
+    scroll-margin-top: 9rem;
+  }
+
   &__severity-summary {
     display: grid;
     gap: 0.5rem;
@@ -608,6 +677,12 @@
   &__vulnerability-title {
     font-size: 1rem;
     margin: 0;
+
+    a {
+      align-items: center;
+      display: inline-flex;
+      min-height: 44px;
+    }
   }
 
   &__vulnerability-description {

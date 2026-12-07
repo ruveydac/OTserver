@@ -2,7 +2,14 @@ import { mongooseAdapter } from '@payloadcms/db-mongodb'
 import { mcpPlugin } from '@payloadcms/plugin-mcp'
 import { openapi } from '@seshuk/payload-plugin-openapi'
 import path from 'node:path'
-import { buildConfig, UnauthorizedError, type Payload } from 'payload'
+import {
+  APIError,
+  buildConfig,
+  UnauthorizedError,
+  type Payload,
+  type PayloadRequest,
+} from 'payload'
+import { z } from 'zod'
 
 import { adminOnly, getAuthorization, hideFromNonAdmins } from './access/authorization'
 import { readApplicationSettings } from './application/settings'
@@ -49,6 +56,8 @@ import { ApplicationSettings } from './globals/ApplicationSettings'
 import { initializeMetadataCatalog } from './metadata/initialize'
 import { DeviceCatalog } from './collections/DeviceCatalog'
 import { initializeAssetTags, TagGroups, Tags } from './collections/Tags'
+import { readAssetVulnerabilities } from './vulnerabilities/read'
+import { mcpTools } from './mcp/tools'
 
 const dirname = import.meta.dirname || path.resolve('src')
 
@@ -73,6 +82,27 @@ export default buildConfig({
   jobs,
   plugins: [
     mcpPlugin({
+      mcp: {
+        tools: [
+          {
+            name: 'getAssetVulnerabilities',
+            description:
+              'Read open findings and resolved vulnerability history for an accessible asset and its installed modules.',
+            parameters: z.object({ assetID: z.string().min(1) }).shape,
+            handler: async ({ assetID }, req) => ({
+              content: [
+                {
+                  type: 'text',
+                  text: JSON.stringify(
+                    await readAssetVulnerabilities(z.string().parse(assetID), req),
+                  ),
+                },
+              ],
+            }),
+          },
+          ...mcpTools,
+        ],
+      },
       collections: {
         assets: { enabled: { find: true } },
         sites: { enabled: { find: true } },
@@ -86,6 +116,13 @@ export default buildConfig({
         withAudit({
           ...collection,
           labels: { singular: 'MCP key', plural: 'MCP keys' },
+          admin: {
+            ...collection.admin,
+            group: 'Settings',
+            hidden: hideFromNonAdmins,
+            description:
+              'Create the MCP key record first, then generate its API key on the saved record.',
+          },
           access: {
             ...collection.access,
             admin: async ({ req }) => (await getAuthorization(req)).isAdmin,
@@ -95,18 +132,90 @@ export default buildConfig({
             unlock: adminOnly,
             update: adminOnly,
           },
-          admin: { ...collection.admin, group: 'Settings', hidden: hideFromNonAdmins },
-          fields: collection.fields.map((field) =>
-            field.type === 'relationship' && field.name === 'user'
-              ? {
+          hooks: {
+            ...collection.hooks,
+            beforeValidate: [
+              ...(collection.hooks?.beforeValidate || []),
+              ({ data }) => {
+                if (
+                  typeof data?.apiKey === 'string' &&
+                  data.apiKey.length > 0 &&
+                  data.apiKey.length < 24
+                )
+                  throw new APIError('MCP keys must be at least 24 characters.', 400)
+                return data
+              },
+            ],
+          },
+          fields: [
+            ...collection.fields.map((field) => {
+              if (field.type === 'collapsible' && field.label === 'Tools')
+                return {
+                  ...field,
+                  fields: field.fields.map((group) =>
+                    group.type === 'group' && 'name' in group && group.name === 'payload-mcp-tool'
+                      ? {
+                          ...group,
+                          fields: group.fields.map((permission) =>
+                            permission.type === 'checkbox' &&
+                            [
+                              'updateFindingStatus',
+                              'bulkUpdateFindings',
+                              'updateAsset',
+                              'addTags',
+                              'removeTags',
+                              'deleteAsset',
+                              'updateChange',
+                            ].includes(permission.name)
+                              ? { ...permission, defaultValue: false }
+                              : permission,
+                          ),
+                        }
+                      : group,
+                  ),
+                }
+              if (
+                field.type === 'collapsible' &&
+                (field.label === 'Assets' || field.label === 'Sites')
+              )
+                return {
+                  ...field,
+                  fields: field.fields.map((group) =>
+                    group.type === 'group'
+                      ? {
+                          ...group,
+                          fields: group.fields.map((permission) =>
+                            permission.type === 'checkbox' && permission.name === 'find'
+                              ? { ...permission, defaultValue: true }
+                              : permission,
+                          ),
+                        }
+                      : group,
+                  ),
+                }
+              if (field.type === 'relationship' && field.name === 'user')
+                return {
                   ...field,
                   access: {
                     ...field.access,
-                    create: async ({ req }) => (await getAuthorization(req)).isAdmin,
+                    create: async ({ req }: { req: PayloadRequest }) =>
+                      (await getAuthorization(req)).isAdmin,
                   },
                 }
-              : field,
-          ),
+              if (field.type === 'text' && field.name === 'label')
+                return {
+                  ...field,
+                  admin: {
+                    ...field.admin,
+                    description:
+                      'Enable MCP in Application settings, then connect your client to https://YOUR_OTSERVER_HOST/api/mcp (POST) with Authorization: Bearer <key>. Allow the read tools below.',
+                  },
+                }
+              return field
+            }),
+            { name: 'enableAPIKey', type: 'checkbox', defaultValue: true },
+            { name: 'apiKey', type: 'text', access: { create: () => false } },
+          ],
         }),
     }),
     openapi({
@@ -131,6 +240,73 @@ export default buildConfig({
               description: 'Use JWT <token> or users API-Key <key>.',
             }
             const schemas = document.components!.schemas!
+            document.paths!['/api/assets/{id}/vulnerabilities'] = {
+              get: {
+                summary: 'Read asset vulnerability findings',
+                description:
+                  'Returns open findings and resolved history for an accessible asset and its active installed modules. Dismissed findings are excluded.',
+                security: [{ PayloadToken: [] }],
+                parameters: [
+                  {
+                    name: 'id',
+                    in: 'path',
+                    required: true,
+                    schema: { type: 'string' },
+                    description: 'Asset document ID',
+                  },
+                ],
+                responses: {
+                  '200': {
+                    description: 'Open findings and resolved history',
+                    content: {
+                      'application/json': {
+                        schema: {
+                          type: 'object',
+                          properties: {
+                            findings: {
+                              type: 'array',
+                              items: {
+                                type: 'object',
+                                properties: {
+                                  assetID: { type: 'string' },
+                                  assetName: { type: 'string' },
+                                  status: { type: 'string', enum: ['unconfirmed', 'confirmed'] },
+                                  assessment: { type: 'string' },
+                                  match: {
+                                    type: 'object',
+                                    properties: {
+                                      cve: { type: 'string' },
+                                      cvssScore: { type: 'number' },
+                                      cvssSeverity: { type: 'string' },
+                                      knownExploited: { type: 'boolean' },
+                                      version: { type: 'string' },
+                                      constraint: { type: 'string' },
+                                    },
+                                  },
+                                },
+                              },
+                            },
+                            resolved: {
+                              type: 'array',
+                              items: {
+                                type: 'object',
+                                properties: {
+                                  assetID: { type: 'string' },
+                                  cve: { type: 'string' },
+                                  decidedAt: { type: 'string', format: 'date-time' },
+                                },
+                              },
+                            },
+                          },
+                        },
+                      },
+                    },
+                  },
+                  '401': { description: 'Authentication required' },
+                  '404': { description: 'Asset not found or not accessible' },
+                },
+              },
+            }
             // Relationships can reference collections deliberately omitted from this inventory spec.
             for (const [, name] of JSON.stringify(document).matchAll(
               /"\$ref":"#\/components\/schemas\/([^"]+)"/g,
@@ -183,6 +359,10 @@ export default buildConfig({
         lifecycleReview: {
           Component: '@/components/LifecycleReviewView',
           path: '/lifecycle-review',
+        },
+        reports: {
+          Component: '@/components/ReportsView',
+          path: '/reports',
         },
         custom: {
           Component: '@/components/TopologyView',

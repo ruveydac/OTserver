@@ -24,6 +24,7 @@ otscanner.json
 tmp/
 otserver-scan.json
 *.otserver.json
+PPES03_Otter_v018.json
 __pycache__/
 coverage/
 .opencode

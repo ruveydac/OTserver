@@ -15,7 +15,7 @@ import { loadAssetPanel } from '@/application/assetPanel'
 import { canUseChanges } from '@/application/changeScope'
 import type { Asset, AssetObservation, AuditLog, TopologyLink } from '@/payload-types'
 import type { VulnerabilityMatch } from '@/vulnerabilities/matching'
-import { bySeverity } from '@/vulnerabilities/match'
+import { bySeverity, nvdApplicabilityIncomplete } from '@/vulnerabilities/match'
 import { documentClientProps } from '@/integrations/payload/admin'
 import { purdueLabel } from '@/domain/purdue'
 import { getAuthorization } from '@/access/authorization'
@@ -443,6 +443,7 @@ const AssetView = async (props: DocumentViewServerProps) => {
     observations,
     topologyLinks,
     vulnerabilityFindings,
+    potentialVulnerabilities,
     resolvedVulnerabilities,
     endpointCount,
     portObservations,
@@ -461,6 +462,8 @@ const AssetView = async (props: DocumentViewServerProps) => {
   })
 
   const request = props.initPageResult.req
+  const nvdIncomplete =
+    selectedTab === 'security' && (await nvdApplicabilityIncomplete(props.payload, request))
   const showChanges = selectedTab === 'overview' && (await canUseChanges(request))
   const metadataSnapshot =
     selectedTab === 'connected' ? await activeCatalog(props.payload, request) : undefined
@@ -524,6 +527,13 @@ const AssetView = async (props: DocumentViewServerProps) => {
         bySeverity(left.match, right.match) || left.assetName.localeCompare(right.assetName),
     )
   const matches = findings.map(({ match }) => match)
+  const unconfirmedFindings = findings.filter((finding) => finding.status === 'unconfirmed')
+  const firstUnconfirmed = unconfirmedFindings[0]
+  const unconfirmedCount = unconfirmedFindings.length
+  const pendingCount = unconfirmedCount + potentialVulnerabilities.length
+  const prioritizedPotential = potentialVulnerabilities
+    .slice()
+    .sort((left, right) => bySeverity(left.match, right.match))
   const severityCounts = Object.fromEntries(
     vulnerabilitySeverities.map((severity) => [severity, 0]),
   ) as Record<VulnerabilitySeverity, number>
@@ -591,7 +601,9 @@ const AssetView = async (props: DocumentViewServerProps) => {
         key={id}
       >
         {label}
-        {id === 'security' && matches.length ? <span>{matches.length}</span> : null}
+        {id === 'security' && pendingCount ? (
+          <span aria-label={`${pendingCount} matches need review`}>{pendingCount} to review</span>
+        ) : null}
       </Link>
     ))
   const networkObservations = portObservations?.docs ?? []
@@ -1080,14 +1092,96 @@ const AssetView = async (props: DocumentViewServerProps) => {
 
   const security = (
     <>
+      <section
+        className={`asset-view__section asset-view__section--wide asset-view__review-queue${pendingCount ? ' asset-view__review-queue--pending' : ''}`}
+      >
+        <h2>
+          {pendingCount
+            ? `${pendingCount} matches need review`
+            : asset.vulnerabilityCount == null
+              ? 'Assessment unavailable'
+              : 'Review up to date'}
+        </h2>
+        <p>
+          {pendingCount
+            ? canReviewVulnerabilities
+              ? 'Check the recorded product and version against each advisory. Confirm if applicable, or dismiss if it does not apply. This is a review of catalog evidence, not a device test.'
+              : 'These matches need a decision from someone with site write access. They are based on catalog evidence, not a device test.'
+            : asset.vulnerabilityCount == null
+              ? 'The asset has not been evaluated against a usable vulnerability catalog. A blank queue does not mean this asset is clear.'
+              : findings.length
+                ? 'No matches are waiting for a decision. Confirmed findings still need remediation or a verified resolution.'
+                : 'No matches are waiting for a decision. New catalog matches will appear here when available.'}
+        </p>
+        {firstUnconfirmed ? (
+          <p>
+            <strong>
+              {unconfirmedCount} unconfirmed open {unconfirmedCount === 1 ? 'finding' : 'findings'}
+            </strong>
+            {' · '}
+            <Link
+              href={`${assetURL}/vulnerabilities?page=${Math.floor(findings.indexOf(firstUnconfirmed) / VULNERABILITY_PAGE_SIZE) + 1}#finding-${firstUnconfirmed.assetID}:${firstUnconfirmed.match.cve}`}
+            >
+              Review first unconfirmed finding
+            </Link>
+          </p>
+        ) : null}
+        {potentialVulnerabilities.length ? (
+          <>
+            <p>
+              <strong>
+                {potentialVulnerabilities.length} potential{' '}
+                {potentialVulnerabilities.length === 1 ? 'match' : 'matches'}
+              </strong>
+              {' · '}
+              Product or version evidence is uncertain. These are not included in the open finding
+              count.
+            </p>
+            <ul className="asset-view__review-preview">
+              {prioritizedPotential.slice(0, 3).map(({ assetID, assetName, match }) => (
+                <li key={`${assetID}:${match.cve}`}>
+                  <span>
+                    {match.cve} on {assetName}
+                    {match.knownExploited ? ' · Known exploited' : ''}
+                    {match.cvssSeverity ? ` · ${match.cvssSeverity}` : ''}
+                  </span>
+                  <span>{match.reason}</span>
+                </li>
+              ))}
+            </ul>
+            <Link
+              className="asset-view__review-link"
+              href={`${assetURL}/vulnerabilities#potential-matches`}
+            >
+              Review potential matches
+            </Link>
+          </>
+        ) : null}
+        {findings.length > unconfirmedCount ? (
+          <p>
+            <strong>
+              {findings.length - unconfirmedCount} confirmed open{' '}
+              {findings.length - unconfirmedCount === 1 ? 'finding' : 'findings'}
+            </strong>
+            {' · '}
+            <Link href="#open-vulnerability-findings">Work on open findings</Link>
+          </p>
+        ) : null}
+      </section>
+      {nvdIncomplete ? (
+        <p className="asset-view__warning" role="note">
+          Some NVD years need reimporting before automatic finding counts are complete. Review
+          potential matches as well as open findings.
+        </p>
+      ) : null}
       <section className="asset-view__section asset-view__section--wide">
         <div className="asset-view__section-heading">
           <h2>Open vulnerability severity</h2>
           <span>{findings.length} total</span>
         </div>
         <p className="asset-view__security-help">
-          Filter open findings by severity. Counts include this asset and its active installed
-          modules.
+          Filter open findings by severity. These include unconfirmed and confirmed findings for
+          this asset and its active installed modules.
         </p>
         <nav aria-label="Filter open findings by severity" className="asset-view__severity-summary">
           <Link
@@ -1134,6 +1228,12 @@ const AssetView = async (props: DocumentViewServerProps) => {
                 ? 'No findings are available. The asset has not been evaluated against a usable vulnerability catalog.'
                 : 'No open vulnerability findings for this asset or its active installed modules.'}
         </p>
+        {findings.some((finding) => finding.status === 'confirmed') ? (
+          <p className="asset-view__security-help">
+            Confirmed findings remain open until you verify and record a resolution. Use Full
+            details to plan work in a change where available.
+          </p>
+        ) : null}
         <ul className="asset-view__vulnerabilities">
           {visibleFindings.map((finding) => {
             const { match } = finding
@@ -1237,8 +1337,7 @@ const AssetView = async (props: DocumentViewServerProps) => {
           </nav>
         ) : null}
         <p className="asset-view__security-help">
-          Catalog matches are unconfirmed until reviewed. The asset was not probed for a
-          vulnerability. Dismissed and resolved findings are excluded from these counts.
+          Dismissed and resolved findings are excluded from these counts.
         </p>
       </section>
       <Section

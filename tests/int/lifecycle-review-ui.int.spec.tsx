@@ -3,15 +3,29 @@
 import { act, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import Link from 'next/link'
 import ReviewForm from '../../src/components/LifecycleReviewView/ReviewForm'
 import SitePicker from '../../src/components/LifecycleReviewView/SitePicker'
 import LifecycleReviewNavLink from '../../src/components/LifecycleReviewNavLink'
+import { NavGroup } from '../../node_modules/@payloadcms/ui/dist/elements/NavGroup/index.js'
 
 const navigation = vi.hoisted(() => ({ pathname: '/admin/lifecycle-review' }))
 vi.mock('next/navigation', () => ({ usePathname: () => navigation.pathname }))
 vi.mock('next/link', () => ({
-  default: ({ children, href }: { children: ReactNode; href: string }) => (
-    <a href={href}>{children}</a>
+  default: ({
+    children,
+    className,
+    href,
+    'aria-current': ariaCurrent,
+  }: {
+    children: ReactNode
+    className?: string
+    href: string
+    'aria-current'?: 'page'
+  }) => (
+    <a aria-current={ariaCurrent} className={className} href={href}>
+      {children}
+    </a>
   ),
 }))
 
@@ -20,9 +34,6 @@ vi.mock('@payloadcms/ui', async () => ({
     await import('../../node_modules/@payloadcms/ui/dist/elements/ReactSelect/index.js')
   ).ReactSelect,
   Banner: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-  NavGroup: ({ children, label }: { children: ReactNode; label: string }) => (
-    <nav aria-label={label}>{children}</nav>
-  ),
   useConfig: () => ({ config: { routes: { admin: '/admin' } } }),
   Button: ({
     children,
@@ -1226,14 +1237,49 @@ describe('lifecycle review form', () => {
     )
     expect(container.textContent).toContain('Change site')
 
-    await act(async () => root.render(<LifecycleReviewNavLink />))
-    expect(container.querySelector('nav[aria-label=Review] a')?.getAttribute('href')).toBe(
-      '/admin/lifecycle-review',
+    const renderNavigation = async () =>
+      act(async () =>
+        root.render(
+          <>
+            <NavGroup label="OT inventory">
+              <Link className="nav__link" href="/admin/collections/assets">
+                Assets
+              </Link>
+            </NavGroup>
+            <LifecycleReviewNavLink />
+          </>,
+        ),
+      )
+    await renderNavigation()
+    const inventoryGroup = document.getElementById('nav-group-OT inventory')!
+    const inventoryContent = inventoryGroup.querySelector('.nav-group__content')!
+    expect([...inventoryContent.querySelectorAll('a')].map((link) => link.textContent)).toEqual([
+      'Assets',
+      'Lifecycle review',
+      'Reports',
+    ])
+    expect(inventoryContent.querySelector('a[href="/admin/lifecycle-review"]')?.textContent).toBe(
+      'Lifecycle review',
     )
-    expect(container.querySelector('.nav__link-indicator')).not.toBeNull()
+    expect(inventoryContent.querySelector('a[href="/admin/reports"]')?.textContent).toBe('Reports')
+    expect(
+      inventoryContent
+        .querySelector('a[href="/admin/lifecycle-review"]')
+        ?.getAttribute('aria-current'),
+    ).toBe('page')
+    expect(inventoryContent.querySelector('.nav__link-indicator')).not.toBeNull()
+    navigation.pathname = '/admin/reports'
+    await renderNavigation()
+    expect(
+      inventoryContent.querySelector('a[href="/admin/reports"] .nav__link-indicator'),
+    ).not.toBeNull()
+    expect(
+      inventoryContent.querySelector('a[href="/admin/reports"]')?.getAttribute('aria-current'),
+    ).toBe('page')
     navigation.pathname = '/admin/assets'
-    await act(async () => root.render(<LifecycleReviewNavLink />))
-    expect(container.querySelector('.nav__link-indicator')).toBeNull()
+    await renderNavigation()
+    expect(inventoryContent.querySelector('.nav__link-indicator')).toBeNull()
+    expect(inventoryContent.querySelector('a[aria-current]')).toBeNull()
   })
 
   it('saves a completed human review and navigates to the next record', async () => {

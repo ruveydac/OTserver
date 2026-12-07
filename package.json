@@ -44,7 +44,8 @@
     "react-dom": "19.2.6",
     "saxes": "6.0.0",
     "stream-json": "3.7.0",
-    "tsx": "4.20.6"
+    "tsx": "4.20.6",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "22.19.9",

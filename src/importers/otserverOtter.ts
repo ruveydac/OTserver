@@ -112,6 +112,7 @@ const safeFields = (value: unknown, identity: string) => {
   for (const field of textFields) {
     if (fields[field] !== undefined && typeof fields[field] !== 'string') delete fields[field]
   }
+  if (fields.name === 'sysName Not Set') delete fields.name
   if (typeof fields.ipAddress === 'string' && isIP(fields.ipAddress) === 0) delete fields.ipAddress
   if (typeof fields.gatewayAddress === 'string' && isIP(fields.gatewayAddress) === 0)
     delete fields.gatewayAddress
@@ -548,7 +549,11 @@ export const parseOTserverOtter = (input: string): ImportResult => {
   return {
     assets,
     links,
-    scanMetadata: { scan, scanner },
+    scanMetadata: {
+      scan,
+      scanner,
+      diagnosticCount: (root.warnings as string[]).length + (root.errors as string[]).length,
+    },
     sourceVersion: scanner.version,
     unresolved,
     warnings: [...(root.warnings as string[]), ...(root.errors as string[])],

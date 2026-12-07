@@ -107,11 +107,12 @@ examples, inventory endpoints, and a downloadable OpenAPI specification. The ref
 the OTserver host and is not available to unauthenticated visitors.
 
 MCP is off by default. An administrator can enable it under **Settings > Application settings >
-Enable MCP access**, then create a key under **Settings > MCP keys** for a selected user and allow
-**Find** for assets and/or sites on that key. Connect an MCP client to `https://<your-host>/api/mcp`
-using `Authorization: Bearer <MCP key>`. Only read tools are available, and reads follow the key
-owner's current site permissions. Disable MCP in Application settings to reject new MCP requests,
-or delete a key to revoke that client. Use HTTPS and store keys securely.
+Enable MCP access**, then create a record under **Settings > MCP keys** for a selected user. Save the
+record before generating its API key on the edit page. Asset/site searches and read tools are
+allowed on new keys by default; write tools are **off by default** and must be enabled separately
+on the key. Connect an MCP client to `https://<your-host>/api/mcp` using
+`Authorization: Bearer <MCP key>`. All tools follow the key owner's current permissions, including
+site scope, Otter Config, change management, and administrator-only release access.
 
 ### Firewall rules
 
@@ -178,6 +179,12 @@ from the upgraded source checkout. It disables IO-Link and CDP in saved configur
 setting for them. To opt in, clear the corresponding **Disable** checkbox under **Discovery and
 protocols**. Managed configurations that disable IO-Link require Otter 0.18.0 or newer; disabling CDP
 requires Otter 0.17.0 or newer.
+
+For existing vulnerability catalogs, back up the database and uploads and run `pnpm migrate`
+before relying on the **Potential vulnerability matches** column. The
+`20261207_120000_pending_vulnerability_review_counts` migration recalculates it for existing
+assets so unreviewed open findings also appear there. Keep workers stopped until migration
+finishes.
 
 ## Development and technical guidance
 

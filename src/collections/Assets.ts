@@ -22,11 +22,17 @@ import { identityAction, migrateIdentity } from '../identity/actions'
 import { releaseDeletedAssetBindings } from '../identity/deletion'
 import { purdueLevels } from '../domain/purdue'
 import { vulnerabilityReviewAction } from '../vulnerabilities/reviews'
+import { assetVulnerabilitiesEndpoint } from '../vulnerabilities/read'
 import { matchAssetMetadata } from '../metadata/runtime'
 import { assignAssetTagsBeforeChange } from '../tags/assign'
 import { bulkManualAssetTags } from '../tags/actions'
 import { inventoryFields } from './inventoryFields'
 import { exportInventoryCSV } from './InventoryExport'
+import { exportVulnerabilitiesCSV } from './VulnerabilityExport'
+import {
+  exportVulnerabilityAuditCSV,
+  exportVulnerabilityManagementCSV,
+} from './VulnerabilityReports'
 import { confirmAssetClass } from './confirmAssetClass'
 import { saveInventoryReview } from './saveInventoryReview'
 
@@ -104,7 +110,15 @@ export const Assets: CollectionConfig = {
         },
       },
     },
-    defaultColumns: ['name', 'site', 'status', 'ipAddress', 'macAddress', 'assetClass'],
+    defaultColumns: [
+      'name',
+      'site',
+      'status',
+      'ipAddress',
+      'macAddress',
+      'assetClass',
+      'potentialVulnerabilityCount',
+    ],
     description: 'Industrial devices, network endpoints, and control-system equipment.',
     group: 'OT inventory',
     listSearchableFields: [],
@@ -116,6 +130,7 @@ export const Assets: CollectionConfig = {
     { handler: saveInventoryReview('assets'), method: 'post', path: '/:id/inventory-review' },
     { handler: identityAction, method: 'post', path: '/:id/identity' },
     { handler: vulnerabilityReviewAction, method: 'post', path: '/:id/vulnerability-review' },
+    { handler: assetVulnerabilitiesEndpoint, method: 'get', path: '/:id/vulnerabilities' },
     { handler: bulkManualAssetTags, method: 'post', path: '/bulk-tags' },
     { handler: migrateIdentity, method: 'post', path: '/migrate-identity' },
     {
@@ -124,6 +139,17 @@ export const Assets: CollectionConfig = {
       path: '/export-csv',
     },
     { handler: exportInventoryCSV, method: 'get', path: '/export-inventory-csv' },
+    { handler: exportVulnerabilitiesCSV, method: 'get', path: '/export-vulnerabilities-csv' },
+    {
+      handler: exportVulnerabilityManagementCSV,
+      method: 'get',
+      path: '/export-vulnerability-management-csv',
+    },
+    {
+      handler: exportVulnerabilityAuditCSV,
+      method: 'get',
+      path: '/export-vulnerability-audit-csv',
+    },
   ],
   fields: [
     {
@@ -429,12 +455,15 @@ export const Assets: CollectionConfig = {
         { label: 'HTTP', value: 'http' },
         { label: 'HTTPS', value: 'https' },
         { label: 'IEC 61850', value: 'iec61850' },
+        { label: 'LLDP', value: 'lldp' },
         { label: 'Modbus TCP', value: 'modbus-tcp' },
         { label: 'NetBIOS', value: 'netbios' },
         { label: 'Niagara Fox', value: 'niagara-fox' },
         { label: 'Omron FINS', value: 'omron-fins' },
         { label: 'PROFINET', value: 'profinet' },
+        { label: 'PROFINET PNIO', value: 'profinet-pnio' },
         { label: 'OPC UA', value: 'opc-ua' },
+        { label: 'SMB', value: 'smb' },
         { label: 'S7', value: 's7' },
         { label: 'Other', value: 'other' },
       ],
@@ -468,6 +497,22 @@ export const Assets: CollectionConfig = {
       },
       index: true,
       label: 'Open vulnerability findings',
+    },
+    {
+      name: 'potentialVulnerabilityCount',
+      type: 'number',
+      access: {
+        create: () => false,
+        update: () => false,
+      },
+      admin: {
+        description:
+          'Unreviewed catalog matches on this asset, including unconfirmed open findings and uncertain potential matches. Unconfirmed findings appear in both columns until reviewed.',
+        position: 'sidebar',
+        readOnly: true,
+      },
+      index: true,
+      label: 'Potential vulnerability matches',
     },
     {
       name: 'lastSeen',

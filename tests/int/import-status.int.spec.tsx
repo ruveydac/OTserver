@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   documentID: undefined as string | undefined,
-  fields: {} as Record<string, string | undefined>,
+  fields: {} as Record<string, unknown>,
 }))
 
 vi.mock('@payloadcms/ui', async () => {
@@ -66,6 +66,36 @@ describe('queued import status', () => {
     expect(container.textContent).toBe('')
   })
 
+  it('shows scan completeness and counts without treating a partial scan as a failed import', async () => {
+    mocks.documentID = 'sync/id'
+    mocks.fields = {
+      executionMode: 'sync',
+      status: 'completed',
+      scanMetadata: { scan: { partial: true }, diagnosticCount: 151 },
+      skippedAssets: 11,
+    }
+    await render()
+    expect(container.textContent).toContain(
+      'Partial scan. Diagnostics: 151. Unresolved observations: 11.',
+    )
+    expect(container.textContent).not.toContain('Retry import')
+  })
+
+  it('handles scan metadata without optional counts', async () => {
+    mocks.documentID = 'sync/id'
+    mocks.fields = {
+      executionMode: 'sync',
+      status: 'completed',
+      scanMetadata: { scan: { partial: false } },
+    }
+
+    await render()
+
+    expect(container.textContent).toContain('Scan not reported partial.')
+    expect(container.textContent).not.toContain('Diagnostics:')
+    expect(container.textContent).not.toContain('Unresolved observations:')
+  })
+
   it('polls active imports until completion and renders server progress', async () => {
     vi.useFakeTimers()
     mocks.documentID = 'queued/id'
@@ -75,7 +105,13 @@ describe('queued import status', () => {
       .mockResolvedValueOnce(response({ status: 'pending', attemptCount: 0 }))
       .mockResolvedValueOnce(response({ status: 'running', attemptCount: 1 }))
       .mockResolvedValueOnce(
-        response({ status: 'completed', attemptCount: 2, error: 'retained detail' }),
+        response({
+          status: 'completed',
+          attemptCount: 2,
+          error: 'retained detail',
+          scanMetadata: { scan: { partial: true }, diagnosticCount: 2 },
+          skippedAssets: 1,
+        }),
       )
     vi.stubGlobal('fetch', fetchMock)
 
@@ -94,6 +130,9 @@ describe('queued import status', () => {
     })
     expect(container.textContent).toContain('Import: completed. Attempts: 2.')
     expect(container.textContent).toContain('retained detail')
+    expect(container.textContent).toContain(
+      'Partial scan. Diagnostics: 2. Unresolved observations: 1.',
+    )
     expect(fetchMock).toHaveBeenCalledTimes(3)
   })
 

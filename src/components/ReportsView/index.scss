@@ -1,0 +1,51 @@
+.reports {
+  padding-block: var(--base);
+
+  &__header {
+    margin-bottom: calc(var(--base) * 2);
+
+    h1 {
+      margin: 0 0 var(--base);
+    }
+  }
+
+  p {
+    max-width: 80ch;
+    overflow-wrap: anywhere;
+  }
+
+  &__report {
+    display: grid;
+    gap: var(--base);
+    padding-block: calc(var(--base) * 1.5);
+    border-top: 1px solid var(--theme-elevation-150);
+
+    h2,
+    p {
+      margin: 0 0 calc(var(--base) * 0.75);
+    }
+
+    > div {
+      min-width: 0;
+    }
+  }
+
+  &__download {
+    .btn {
+      min-height: 44px;
+      margin: 0 0 calc(var(--base) * 0.5);
+      max-width: 100%;
+    }
+  }
+
+  &__note {
+    margin-block: calc(var(--base) * 1.5);
+  }
+
+  @media (min-width: 70rem) {
+    &__report {
+      grid-template-columns: minmax(0, 1fr) minmax(16rem, 22rem);
+      gap: calc(var(--base) * 2);
+    }
+  }
+}

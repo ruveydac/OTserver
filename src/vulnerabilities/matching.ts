@@ -1,5 +1,10 @@
 export type AffectedProduct = {
   cpe?: string
+  conditional?: boolean
+  orderNumber?: string
+  simple?: boolean
+  source?: 'CSAF'
+  versionScheme?: 'semver'
   part: string
   product: string
   vendor: string
@@ -12,10 +17,14 @@ export type AffectedProduct = {
 
 export type VulnerabilityCandidate = {
   affected?: AffectedProduct[] | null
+  csafAffected?: AffectedProduct[] | null
+  csafNotAffected?: AffectedProduct[] | null
+  csafNotAffectedIncomplete?: boolean | null
   cve: string
   cvssScore?: null | number
   cvssSeverity?: null | string
   knownExploited?: boolean | null
+  status?: null | string
 }
 
 export type VulnerabilityMatch = {
@@ -30,14 +39,23 @@ export type VulnerabilityMatch = {
   matchedVendor: string
   version: string
   versionEvidence: string
+  confidence?: 'supported' | 'potential'
+  reason?: string
 }
 
 export type AssetMatchInput = {
   catalogNumber?: null | string
   firmwareVersion?: null | string
   hardwareVersion?: null | string
+  metadataMatch?: unknown
   model?: null | string
   operatingSystem?: null | string
+  operatingSystemVendor?: null | string
+  orderNumber?: null | string
+  osAccuracy?: null | number
+  partNumber?: null | string
+  productFamily?: null | string
+  softwareVersion?: null | string
   vendor?: null | string
 }
 
@@ -48,6 +66,11 @@ export const MATCH_FIELDS = [
   'operatingSystem',
   'firmwareVersion',
   'hardwareVersion',
+  'softwareVersion',
+  'operatingSystemVendor',
+  'orderNumber',
+  'partNumber',
+  'productFamily',
 ] as const
 
 // Legal suffixes and generic words carry no product identity; dropping them keeps
@@ -177,14 +200,14 @@ export const describeConstraint = (entry: AffectedProduct): string => {
 /** A dash carries no version; a wildcard explicitly applies to every reported version. */
 export const satisfiesConstraint = (version: string, entry: AffectedProduct): boolean => {
   const exact = entry.version
-  if (exact && exact !== '*' && exact !== '-') return compareVersions(version, exact) === 0
+  if (exact && exact !== '*' && exact !== '-' && compareVersions(version, exact) !== 0) return false
   if (
     !entry.versionStartIncluding &&
     !entry.versionStartExcluding &&
     !entry.versionEndIncluding &&
     !entry.versionEndExcluding
   )
-    return exact === '*'
+    return exact === '*' || (Boolean(exact) && exact !== '-')
   if (entry.versionStartIncluding && compareVersions(version, entry.versionStartIncluding) < 0)
     return false
   if (entry.versionStartExcluding && compareVersions(version, entry.versionStartExcluding) <= 0)
@@ -215,11 +238,7 @@ export const versionEvidence = (
     const operatingSystem = text(asset.operatingSystem)
     const versions = embeddedVersions(operatingSystem)
     const candidates = versions.length ? versions : numericTokens(operatingSystem).slice(-1)
-    if (candidates.length)
-      return candidates.map((version) => ({ source: 'operating system', version }))
-    // NVD commonly classifies PLC firmware as an operating-system CPE.
-    const firmwareVersion = text(asset.firmwareVersion)
-    return firmwareVersion ? [{ source: 'firmware version', version: firmwareVersion }] : []
+    return candidates.map((version) => ({ source: 'operating system', version }))
   }
   if (part === 'h') {
     const hardwareVersion = text(asset.hardwareVersion)
@@ -234,11 +253,50 @@ export const versionEvidence = (
 }
 
 export const assetFingerprint = (asset: AssetMatchInput): string =>
-  JSON.stringify(MATCH_FIELDS.map((field) => text(asset[field])))
+  JSON.stringify([
+    ...MATCH_FIELDS.map((field) => text(asset[field])),
+    asset.osAccuracy,
+    asset.metadataMatch,
+  ])
 
 /** CPE products carry the target as a suffix ("simatic_s7-1500_firmware"); it is not part of the name. */
 export const productSearchKey = (product: string): string =>
   normalizeKey(product.replaceAll('_', ' ').replace(/ (?:firmware|hardware)$/, ''))
+
+export const versionIsComparable = (value: string): boolean => /^v?\d+(?:[._]\d+)*$/i.test(value)
+
+const productIdentity = (model: string, product: string): boolean => {
+  const name = product.replaceAll('_', ' ').replace(/ (?:firmware|software|hardware)$/i, '')
+  const tokens = searchTokens(name)
+  const reported = searchTokens(model)
+  if (!tokens.length || !reported.length || (tokens.length === 1 && reported.length !== 1))
+    return false
+  const position = reported.findIndex((token) => token === tokens[0])
+  return position >= 0 && tokens.every((token, index) => token === reported[position + index])
+}
+
+const orderIdentity = (asset: AssetMatchInput, entry: AffectedProduct): boolean =>
+  Boolean(
+    entry.orderNumber &&
+    [asset.orderNumber, asset.partNumber, asset.catalogNumber].some(
+      (value) => normalizeKey(text(value)) === normalizeKey(entry.orderNumber!),
+    ),
+  )
+
+const metadataIsResolved = (asset: AssetMatchInput): boolean => {
+  const match = record(asset.metadataMatch)
+  if (
+    !match.catalogRevision ||
+    match.catalogRevision === 'unloaded' ||
+    match.status === 'unmatched'
+  )
+    return true
+  return (
+    match.status === 'matched' &&
+    array(match.manufacturerIDs).length === 1 &&
+    array(match.products).length === 1
+  )
+}
 
 export const matchAssetVulnerabilities = (
   asset: AssetMatchInput,
@@ -247,14 +305,17 @@ export const matchAssetVulnerabilities = (
   const vendor = text(asset.vendor)
   const model = text(asset.model)
   const operatingSystem = text(asset.operatingSystem)
-  if (!vendor || (!model && !operatingSystem)) return []
+  if ((!vendor && !text(asset.operatingSystemVendor)) || (!model && !operatingSystem)) return []
 
   const vendorTokens = searchTokens(vendor)
-  const productText = [model, operatingSystem, text(asset.catalogNumber)].filter(Boolean).join(' ')
+  const productText = [model, operatingSystem, text(asset.catalogNumber), text(asset.orderNumber)]
+    .filter(Boolean)
+    .join(' ')
   const assetProductKeys = [
     normalizeKey(model),
     normalizeKey(operatingSystem),
     normalizeKey(text(asset.catalogNumber)),
+    normalizeKey(text(asset.orderNumber)),
   ].filter((key) => key.length > 1)
   const productTokens = searchTokens(productText)
   const distinctiveTokens = distinctive(productTokens)
@@ -264,24 +325,134 @@ export const matchAssetVulnerabilities = (
   for (const candidate of candidates) {
     let match: VulnerabilityMatch | undefined
     let bestProductScore = -1
-    for (const entry of array(candidate.affected) as AffectedProduct[]) {
+    const affected = [
+      ...(array(
+        candidate.status === 'CSAF'
+          ? (candidate.csafAffected ?? candidate.affected)
+          : candidate.affected,
+      ) as AffectedProduct[]),
+      ...(candidate.status === 'CSAF'
+        ? []
+        : (array(candidate.csafAffected) as AffectedProduct[]).map((entry) => ({
+            ...entry,
+            source: 'CSAF' as const,
+          }))),
+    ].map((entry) =>
+      (candidate.status === 'CSAF' || entry.source === 'CSAF') &&
+      /^vers:all\/\*?$/.test(entry.version)
+        ? { ...entry, version: '*' }
+        : entry,
+    )
+    const identified = affected.filter(
+      (entry) => productIdentity(model, entry.product) || orderIdentity(asset, entry),
+    )
+    for (const entry of affected) {
+      if (
+        identified.some(({ vendor }) => normalizeKey(vendor) === normalizeKey(entry.vendor)) &&
+        !identified.includes(entry)
+      )
+        continue
       const entryVendorKey = normalizeKey(entry.vendor || '')
       const entryProductKey = productSearchKey(entry.product || '')
       const entryProductTokens = searchTokens((entry.product || '').replace(/_/g, ' '))
-      const vendorScore = Math.max(
+      const hardwareVendorScore = Math.max(
         similarity(normalizeKey(vendor), entryVendorKey),
         tokenScore(searchTokens(entry.vendor || ''), vendorTokens),
+      )
+      const osVendor = text(asset.operatingSystemVendor) || (!model ? vendor : '')
+      const osVendorScore = Math.max(
+        similarity(normalizeKey(osVendor), entryVendorKey),
+        tokenScore(searchTokens(entry.vendor || ''), searchTokens(osVendor)),
       )
       const productScore = Math.max(
         ...assetProductKeys.map((key) => similarity(key, entryProductKey)),
         tokenScore(entryProductTokens, productTokens),
       )
-      if (vendorScore < VENDOR_SIMILARITY || productScore < PRODUCT_SIMILARITY) continue
-      if (!entryProductTokens.some((token) => distinctiveTokens.includes(token))) continue
+      const exactOrder = orderIdentity(asset, entry)
+      const firmwareProduct = productIdentity(model, entry.product) || exactOrder
+      const isFirmware = /(?:^|_)firmware$/.test(entry.product)
+      const isSoftware = /(?:^|_)software$/.test(entry.product)
+      const osProduct = productIdentity(operatingSystem, entry.product)
+      const osCandidate =
+        osProduct ||
+        (Boolean(operatingSystem) &&
+          tokenScore(entryProductTokens, searchTokens(operatingSystem)) === 1)
+      const isOS =
+        entry.part === 'o' &&
+        !isFirmware &&
+        osCandidate &&
+        (osVendorScore >= VENDOR_SIMILARITY || !text(asset.operatingSystemVendor))
+      if (
+        (!isOS && hardwareVendorScore < VENDOR_SIMILARITY) ||
+        (!exactOrder && productScore < PRODUCT_SIMILARITY)
+      )
+        continue
+      if (!exactOrder && !entryProductTokens.some((token) => distinctiveTokens.includes(token)))
+        continue
 
-      for (const evidence of versionEvidence(asset, entry.part)) {
-        if (!satisfiesConstraint(evidence.version, entry)) continue
-        if (productScore > bestProductScore) {
+      const evidence =
+        entry.part === 'h'
+          ? versionEvidence(asset, 'h')
+          : isOS
+            ? versionEvidence(asset, 'o')
+            : entry.part === 'o' || entry.part === 'a'
+              ? [
+                  ...(!isSoftware && text(asset.firmwareVersion)
+                    ? [{ source: 'firmware version', version: text(asset.firmwareVersion) }]
+                    : []),
+                  ...(!isFirmware && text(asset.softwareVersion) && entry.part === 'a'
+                    ? [{ source: 'software version', version: text(asset.softwareVersion) }]
+                    : []),
+                  ...(isFirmware && !text(asset.firmwareVersion)
+                    ? embeddedVersions(asset.model).map((version) => ({
+                        source: 'model',
+                        version,
+                      }))
+                    : []),
+                ]
+              : []
+      if (
+        entry.version === '-' &&
+        !entry.versionStartIncluding &&
+        !entry.versionStartExcluding &&
+        !entry.versionEndIncluding &&
+        !entry.versionEndExcluding
+      )
+        continue
+      for (const item of evidence) {
+        const comparable =
+          (entry.versionScheme === 'semver'
+            ? /^v?\d+\.\d+\.\d+$/i.test(item.version)
+            : versionIsComparable(item.version)) &&
+          ![
+            entry.version,
+            entry.versionStartIncluding,
+            entry.versionStartExcluding,
+            entry.versionEndIncluding,
+            entry.versionEndExcluding,
+          ]
+            .filter((value) => value && value !== '*')
+            .some((value) => !versionIsComparable(value!))
+        if (comparable && !satisfiesConstraint(item.version, entry)) continue
+        const supported =
+          comparable &&
+          !entry.conditional &&
+          (candidate.status === 'CSAF' ||
+            entry.source === 'CSAF' ||
+            entry.simple === true ||
+            (!candidate.status && !entry.cpe)) &&
+          (entry.part === 'h'
+            ? firmwareProduct && item.source === 'hardware version' && metadataIsResolved(asset)
+            : isOS
+              ? osProduct && osVendorScore >= VENDOR_SIMILARITY && asset.osAccuracy == null
+              : firmwareProduct &&
+                metadataIsResolved(asset) &&
+                (isFirmware ||
+                  isSoftware ||
+                  !text(asset.softwareVersion) ||
+                  !text(asset.firmwareVersion)))
+        const score = (exactOrder ? 1 : productScore) + (supported ? 2 : 0)
+        if (score > bestProductScore) {
           match = {
             ...(entry.cpe ? { cpe: entry.cpe } : {}),
             constraint: describeConstraint(entry),
@@ -291,15 +462,69 @@ export const matchAssetVulnerabilities = (
             knownExploited: Boolean(candidate.knownExploited),
             matchedProduct: entry.product,
             matchedVendor: entry.vendor,
-            version: evidence.version,
-            versionEvidence: evidence.source,
+            version: item.version,
+            versionEvidence: item.source,
+            confidence: supported ? 'supported' : 'potential',
+            ...(!supported
+              ? {
+                  reason: !comparable
+                    ? 'The recorded and affected versions cannot be compared safely.'
+                    : !isOS && !firmwareProduct
+                      ? 'An exact product identity is not established.'
+                      : entry.conditional
+                        ? 'The feed requires additional product or platform conditions.'
+                        : entry.cpe && candidate.status !== 'CSAF' && entry.simple !== true
+                          ? 'Reimport this NVD entry to verify its applicability conditions.'
+                          : isOS && !osProduct
+                            ? 'The operating system fingerprint does not establish an exact product.'
+                            : isOS && osVendorScore < VENDOR_SIMILARITY
+                              ? 'The operating system vendor has not been established.'
+                              : isOS && asset.osAccuracy != null
+                                ? 'The operating system is based on an unconfirmed fingerprint.'
+                                : !isFirmware &&
+                                    !isSoftware &&
+                                    text(asset.softwareVersion) &&
+                                    text(asset.firmwareVersion)
+                                  ? 'Firmware and software versions both exist; the affected component is unspecified.'
+                                  : 'An exact product identity is not established.',
+                }
+              : {}),
           }
-          bestProductScore = productScore
+          bestProductScore = score
         }
         break
       }
     }
-    if (match) matches.push(match)
+    if (match) {
+      const contradicted =
+        array(candidate.csafNotAffected).length > 0 &&
+        matchAssetVulnerabilities(asset, [
+          {
+            cve: candidate.cve,
+            status: 'CSAF',
+            affected: candidate.csafNotAffected,
+          },
+        ]).some(
+          (entry) =>
+            entry.confidence === 'supported' &&
+            similarity(normalizeKey(entry.matchedVendor), normalizeKey(match.matchedVendor)) >=
+              VENDOR_SIMILARITY &&
+            productSearchKey(entry.matchedProduct) === productSearchKey(match.matchedProduct) &&
+            entry.versionEvidence === match.versionEvidence &&
+            compareVersions(entry.version, match.version) === 0,
+        )
+      matches.push(
+        contradicted || candidate.csafNotAffectedIncomplete
+          ? {
+              ...match,
+              confidence: 'potential',
+              reason: contradicted
+                ? 'The catalog has conflicting affected and not-affected product evidence.'
+                : 'Some not-affected CSAF products could not be checked.',
+            }
+          : match,
+      )
+    }
   }
   return matches
 }

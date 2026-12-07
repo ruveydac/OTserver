@@ -221,10 +221,12 @@ The scanner-source fallback is low quality. User-entered import overrides are hu
   Shared authorization recognizes their exact-site read/write scope only inside the server-owned
   `assetImport` context, including identity reconciliation of existing assets; never cache that scope.
 - MCP is off by default and enabled through the administrator-only Application settings global.
-  Enforce that switch on every MCP request, without caching. The pinned Payload MCP plugin exposes
-  only read tools for assets and sites. Only administrators issue and revoke audited MCP keys;
-  keys may belong to site-scoped users, and reads must enforce the current owner's Payload access.
-  Do not expose configuration, scanner, import, or write tools through MCP by default.
+  Enforce that switch on every MCP request, without caching. Only administrators issue and revoke
+  audited MCP keys; keys may belong to site-scoped users, and tools must enforce the current owner's
+  Payload access. New keys allow read tools by default; MCP write tools require separate opt-in
+  per key and use the same audited, scoped actions as the application. Reviewers are the authenticated
+  key owners, never client-supplied identities. Never expose scanner credentials or generic
+  configuration/import writes. Generate a key only after its record is saved.
 - Otter enrollment tokens are single-use, short-lived digests; machine credentials are hashed,
   expiring, and revocable. SNMP/OPC UA credentials are encrypted with
   `OTSERVER_OTTER_ENCRYPTION_KEY` and must never be returned to ordinary profile reads or logged.
@@ -301,11 +303,15 @@ The scanner-source fallback is low quality. User-entered import overrides are hu
 
 ### Vulnerability matching
 
-- Assets store only the derived open vulnerability count. CVE details remain in the local
-  vulnerability catalog and are looked up when the asset vulnerability view opens. The count
-  includes unconfirmed matches and confirmed unresolved findings; dismissed and resolved findings
-  are excluded. The stored count is for that physical asset; assembly detail may also display
-  findings from its active installed modules.
+- Assets store only the derived open and unreviewed vulnerability counts. CVE details
+  remain in the local vulnerability catalog and are looked up when the asset vulnerability view
+  opens. The open count includes unconfirmed matches and confirmed unresolved findings; dismissed
+  and resolved findings are excluded. The potential column counts all unreviewed matches,
+  including unconfirmed open findings and uncertain matches; unconfirmed open findings appear
+  in both columns until reviewed. Both counts are for that physical asset; assembly detail may
+  also display findings from its active installed modules. Run
+  `20261207_120000_pending_vulnerability_review_counts` to recount existing assets before relying
+  on the potential column.
 - Persist human decisions by asset ID and canonical CVE in `asset-vulnerability-reviews`, not in
   feed records or derived asset fields. Confirmed findings remain open when matching evidence
   changes; flag a no-longer-matching finding for human review, and treat missing metadata/catalog
@@ -316,17 +322,33 @@ The scanner-source fallback is low quality. User-entered import overrides are hu
   transactions, and audit history. Move current reviews on site transfer and merge; reject merge
   collisions for the same CVE. Merged source assets have no open vulnerability findings.
 - Match only recorded metadata. Never add an active vulnerability probe, exploit, or scanner check.
+- Count only supported product/version applicability; show fuzzy, conditional, truncated, and
+  pre-upgrade NVD entries as potential matches outside open counts. Confirmed reviews remain open
+  when automatic applicability becomes uncertain. Back up and run `pnpm migrate` for
+  `20261206_120000_vulnerability_applicability` before serving upgraded inventory counts; reimport
+  NVD feeds to re-evaluate older entries that lack configuration evidence.
+- CSAF `vers:all/` and CISA's `vers:all/*` mean all versions only for an exact product with a
+  recorded comparable version. Bounded numeric `vers:semver/>=X|<Y` requires a three-part recorded
+  version; other unsupported VERS expressions remain potential. Back up and
+  run `pnpm migrate` for `20261206_200000_csaf_all_versions` to recount existing assets.
+- CSAF explicitly affected first/last versions are matchable. Under-investigation products are
+  potential, and a matching not-affected or fixed CSAF version makes a positive match potential
+  rather than silently overriding the human review.
 - CSAF sources are the CERT@VDE aggregator, the isidaten provider directory, and CISA OT/IT ROLIE
   feeds. Support both ROLIE feeds and provider-metadata directory distributions (`index.txt` and
-  `changes.csv`). Refresh CSAF as one snapshot and never overwrite NVD-owned records with CSAF data.
-  A complete snapshot replaces the catalog and removes delisted CVEs. If any feed, provider file, or
+  `changes.csv`). Refresh CSAF as one snapshot. Preserve NVD-owned fields while retaining separate
+  CSAF affected-product evidence for the same CVE; reimport CSAF to populate that evidence and
+  reimport NVD years for complete applicability after upgrading.
+  A complete snapshot replaces CSAF evidence and removes delisted CVEs unless KEV or ICS still owns
+  enrichment; retain those records without CSAF applicability. If any feed, provider file, or
   advisory is malformed or missing offline, skip it, merge the readable documents, and preserve the
   existing records that a skipped file may own; report the skipped files in the source status. Only a
   complete snapshot may delete CSAF records. Import each advisory batch as it downloads instead of
   waiting for the whole snapshot, and record a per-file line in the source import log when the file's
   records are written; log imports only, never downloads. Publishers sometimes index an advisory they
   never served (CISA's IT feed listed `va-26-274-03.json`); a 404 confirmed by a second request is
-  skipped, logged, and bounded by `MAX_CSAF_UNAVAILABLE`. Directory distributions can be enormous
+  skipped, logged, marks the snapshot partial so earlier records survive, and is bounded by
+  `MAX_CSAF_UNAVAILABLE`. Directory distributions can be enormous
   (the isidaten aggregator lists hundreds of thousands of VEX documents). Stop adding directory
   entries at `MAX_CSAF_DOCUMENTS`, report the remaining directories as skipped, and import the
   bounded snapshot as partial; one oversized directory must never fail every CSAF source.
@@ -491,6 +513,25 @@ nested queries must continue to fail with a clear HTTP 400 error.
 The signed-in admin header previews at most three assets through the normal site-scoped Assets
 read, suggests fields from `assetSearchFields`, and submits the same `search` to the Assets list.
 
+## Reports
+
+- Asset and vulnerability CSVs share `src/reports/assets.ts` for all recorded asset fields,
+  readable site/class/custom-field labels, current endpoints, services, module installations,
+  and current-revision connected catalog details with attribution. Keep reads site-scoped and paged.
+- Vulnerability reports retain all catalog fields and review snapshots, distinguish open findings
+  from dismissed/resolved history, and reuse the detail view's confirmed-finding reassessment.
+  Include advisory URLs and CISA required actions/due dates. Never infer a fixed version from an
+  affected-version boundary or a published release. Missing remediation data stays empty.
+- Management CSV counts current decisions per asset/CVE and groups by CVE, matched vendor/product,
+  and affected-version criteria without promising one shared fix. Audit CSV exports the immutable
+  site-scoped review decision timeline and linked Change IDs, including legacy transitions whose
+  custom audit entries omitted their unchanged CVE. A confirmed finding may create one draft Change
+  only while change management is enabled and its production line/cell is writable. Keep that link
+  across review transitions, preserve Change approval and closeout as a separate workflow, and do
+  not invent remediation guidance beyond imported vulnerability feeds.
+- Reports use Payload controls and theme tokens. The CISA report includes accessible active physical
+  assets and virtual systems through the existing inventory export.
+
 ## Generated Files
 
 - Do not hand-edit `src/payload-types.ts`; run `pnpm generate:types` after collection schema changes.
@@ -642,6 +683,7 @@ origin policy separate from this home-network development exception.
 - Use the antislop skill in during mode for every task. Do not ask the user to choose a mode; apply
   the core filter and any relevant specialized skill.
 - Preserve existing user work in a dirty tree and avoid unrelated cleanup.
+- Never push commits or branches to a remote; the user performs all pushes.
 - Prefer existing helpers and standard-library behavior over new abstractions or dependencies.
 - Fix invariants at their shared boundary rather than patching individual callers.
 - Keep admin UI components free of server functions and other non-serializable Payload/Next objects.

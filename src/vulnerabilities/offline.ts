@@ -227,7 +227,10 @@ export const inspectOffline = async (
   let sourceDigest: string | undefined
   let usable = 0
   if (source === 'nvd') {
-    const imported = previousState as Record<string, { sha256?: string }>
+    const imported = previousState as Record<
+      string,
+      { applicabilityVersion?: number; sha256?: string }
+    >
     const uploaded = new Map<number, { json: boolean }>()
     for (const file of latest) {
       const match = file.originalName.match(/^nvdcve-2\.0-(\d{4})\.(?:meta|json(?:\.gz)?)$/)
@@ -270,7 +273,8 @@ export const inspectOffline = async (
       if (modified && Number.isFinite(Date.parse(modified)))
         releases.push({ label: String(year), date: new Date(modified).toISOString() })
       years.push(year)
-      if (imported[year]?.sha256 === sha256) current.push(String(year))
+      if (imported[year]?.sha256 === sha256 && imported[year]?.applicabilityVersion === 1)
+        current.push(String(year))
     }
     usable = years.length
   } else if (source === 'csaf') {

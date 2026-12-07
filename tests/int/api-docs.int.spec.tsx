@@ -85,6 +85,10 @@ describe('API documentation', () => {
       description: 'Related document omitted from this inventory reference.',
     })
     expect(Object.keys(document.paths)).toContain('/api/assets')
+    expect(document.paths['/api/assets/{id}/vulnerabilities'].get).toMatchObject({
+      summary: 'Read asset vulnerability findings',
+      security: [{ PayloadToken: [] }],
+    })
     expect(Object.keys(document.paths)).toContain('/api/sites')
     expect(Object.keys(document.paths)).toContain('/api/asset-imports')
     expect(Object.keys(document.paths)).toEqual(
@@ -144,6 +148,7 @@ describe('API documentation', () => {
     expect(html).toContain('POST')
     expect(html).toContain('/api/assets')
     expect(html).toContain('where[site][equals]')
+    expect(html).toContain('/api/assets/ASSET_ID/vulnerabilities')
     expect(html).toContain('/api-docs/openapi.json')
     expect(html).not.toContain('/api/otter/v1')
     expect((await apiDocs.getApiDocument(payload)).paths?.['/api/assets']).toBeDefined()

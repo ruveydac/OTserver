@@ -42,47 +42,83 @@ export const parseNvdMeta = (meta: string): { sha256?: string } => {
   return {}
 }
 
-export const parseCpe = (
-  criteria: unknown,
-): { part: string; product: string; vendor: string; version: string } | undefined => {
+export const parseCpe = (criteria: unknown): AffectedProduct | undefined => {
   const value = text(criteria)
   if (!value.startsWith('cpe:2.3:')) return undefined
 
   const parts = value.split(/(?<!\\):/).map((part) => part.replaceAll('\\:', ':'))
   const [part, vendor, product, version] = parts.slice(2, 6)
-  if (!vendor || vendor === '*' || !product || product === '*') return undefined
-  return { part: part || 'a', product, vendor, version: version || '*' }
+  if (
+    parts.length !== 13 ||
+    !['a', 'o', 'h'].includes(part) ||
+    !vendor ||
+    vendor === '*' ||
+    !product ||
+    product === '*'
+  )
+    return undefined
+  return {
+    part,
+    product,
+    vendor,
+    version: version || '*',
+    ...(parts.slice(6).some((qualifier) => qualifier !== '*') ? { conditional: true } : {}),
+  }
 }
 
 export const affectedProducts = (configurations: unknown): AffectedProduct[] => {
   const entries: AffectedProduct[] = []
   const seen = new Set<string>()
+  let truncated = false
 
-  for (const configuration of array(configurations)) {
-    for (const node of array(record(configuration).nodes)) {
-      const nodeRecord = record(node)
-      if (nodeRecord.negate === true) continue
-      for (const candidate of array(nodeRecord.cpeMatch)) {
-        const item = record(candidate)
-        if (item.vulnerable !== true) continue
-        const cpe = parseCpe(item.criteria)
-        if (!cpe) continue
-
-        const entry: AffectedProduct = { ...cpe, cpe: text(item.criteria) }
-        for (const bound of VERSION_BOUNDS) {
-          const value = text(item[bound])
-          if (value) entry[bound] = value
-        }
-
-        const key = JSON.stringify(entry)
-        if (seen.has(key)) continue
-        seen.add(key)
-        entries.push(entry)
-        if (entries.length >= MAX_AFFECTED) return entries
-      }
+  const visit = (node: unknown, conditional: boolean, depth = 0): void => {
+    if (depth > 16 || entries.length > MAX_AFFECTED) {
+      truncated = true
+      return
     }
+    const nodeRecord = record(node)
+    if (nodeRecord.negate === true) return
+    const children = array(nodeRecord.children)
+    const uncertain = conditional || nodeRecord.operator !== 'OR'
+    for (const candidate of array(nodeRecord.cpeMatch)) {
+      const item = record(candidate)
+      if (item.vulnerable !== true) continue
+      const cpe = parseCpe(item.criteria)
+      if (!cpe) continue
+
+      const entry: AffectedProduct = {
+        ...cpe,
+        cpe: text(item.criteria),
+        ...(uncertain || cpe.conditional ? { conditional: true } : { simple: true }),
+      }
+      for (const bound of VERSION_BOUNDS) {
+        const value = text(item[bound])
+        if (value) entry[bound] = value
+      }
+
+      const key = JSON.stringify(entry)
+      if (seen.has(key)) continue
+      seen.add(key)
+      entries.push(entry)
+      if (entries.length > MAX_AFFECTED) break
+    }
+    for (const child of children) visit(child, true, depth + 1)
   }
 
+  for (const configuration of array(configurations)) {
+    const config = record(configuration)
+    const nodes = array(config.nodes)
+    for (const node of nodes)
+      visit(
+        node,
+        config.negate === true ||
+          ((config.operator !== undefined || nodes.length > 1) && config.operator !== 'OR'),
+      )
+    if (entries.length > MAX_AFFECTED) break
+  }
+
+  if (truncated || entries.length > MAX_AFFECTED)
+    return entries.slice(0, MAX_AFFECTED).map((entry) => ({ ...entry, conditional: true }))
   return entries
 }
 
@@ -94,6 +130,8 @@ export const searchKeys = (affected: AffectedProduct[]) => {
   for (const entry of affected) {
     const productKey = productSearchKey(entry.product)
     if (productKey) products.add(productKey)
+    if (entry.orderNumber)
+      products.add(entry.orderNumber.toLowerCase().replaceAll(/[^a-z0-9]/g, ''))
     for (const token of searchTokens(entry.product.replaceAll('_', ' '))) productTokens.add(token)
   }
 
@@ -342,7 +380,17 @@ export const parseRolieFeed = (
   return { entries, updated }
 }
 
-const versionRange = (value: string): Partial<AffectedProduct> => {
+const versionRange = (
+  value: string,
+): Pick<AffectedProduct, 'version'> & Partial<AffectedProduct> => {
+  const semver = value.trim().match(/^vers:semver\/>=(\d+\.\d+\.\d+)\|<(\d+\.\d+\.\d+)$/)
+  if (semver)
+    return {
+      version: '*',
+      versionScheme: 'semver',
+      versionStartIncluding: semver[1],
+      versionEndExcluding: semver[2],
+    }
   const match = value.trim().match(/^(<=|>=|<|>)?\s*v?([0-9][a-z0-9._-]*)$/i)
   if (!match) return { version: value || '*' }
   const [, operator, version] = match
@@ -353,11 +401,11 @@ const versionRange = (value: string): Partial<AffectedProduct> => {
   return { version }
 }
 
-const csafProducts = (tree: unknown): Map<string, AffectedProduct> => {
-  const products = new Map<string, AffectedProduct>()
+const csafProducts = (tree: unknown): Map<string, AffectedProduct[]> => {
+  const products = new Map<string, AffectedProduct[]>()
   const walk = (
     branches: unknown,
-    context: { product?: string; range?: string; vendor?: string } = {},
+    context: { product?: string; range?: string; vendor?: string; orderNumber?: string } = {},
   ) => {
     for (const value of array(branches)) {
       const branch = record(value)
@@ -365,21 +413,35 @@ const csafProducts = (tree: unknown): Map<string, AffectedProduct> => {
       const name = text(branch.name)
       const next = { ...context }
       if (category === 'vendor') next.vendor = name
-      if (category === 'product_name') next.product = name
+      if (category === 'product_name') {
+        const order = name.match(/\((6[A-Z0-9 ]{4,24}-[A-Z0-9]+-[A-Z0-9]+)\)/i)
+        next.product = order ? name.replace(order[0], '').trim() : name
+        if (order) next.orderNumber = order[1]
+      }
       if (category === 'product_version' || category === 'product_version_range') next.range = name
 
       const product = record(branch.product)
       const id = text(product.product_id)
       if (id) {
         const cpe = parseCpe(record(product.product_identification_helper).cpe)
-        if (cpe) products.set(id, { ...cpe, ...(next.range ? versionRange(next.range) : {}) })
+        if (cpe)
+          products.set(id, [
+            {
+              ...cpe,
+              ...(next.orderNumber ? { orderNumber: next.orderNumber } : {}),
+              ...(next.range ? versionRange(next.range) : {}),
+            },
+          ])
         else if (next.vendor && next.product) {
-          products.set(id, {
-            part: 'a',
-            product: next.product,
-            vendor: next.vendor,
-            ...versionRange(next.range || '*'),
-          } as AffectedProduct)
+          products.set(id, [
+            {
+              part: 'a',
+              product: next.product,
+              vendor: next.vendor,
+              ...(next.orderNumber ? { orderNumber: next.orderNumber } : {}),
+              ...versionRange(next.range || '*'),
+            },
+          ])
         }
       }
       walk(branch.branches, next)
@@ -391,7 +453,24 @@ const csafProducts = (tree: unknown): Map<string, AffectedProduct> => {
     const product = record(value)
     const cpe = parseCpe(record(product.product_identification_helper).cpe)
     const id = text(product.product_id)
-    if (id && cpe) products.set(id, cpe)
+    if (id && cpe && !products.has(id)) products.set(id, [{ ...cpe }])
+  }
+  for (const value of array(source.relationships)) {
+    const relationship = record(value)
+    const fullProduct = record(relationship.full_product_name)
+    const id = text(fullProduct.product_id)
+    if (!id || products.has(id)) continue
+    const references = [
+      ...array(products.get(text(relationship.product_reference))),
+      ...array(products.get(text(relationship.relates_to_product_reference))),
+    ] as AffectedProduct[]
+    const cpe = parseCpe(record(fullProduct.product_identification_helper).cpe)
+    if (cpe) references.push(cpe)
+    if (references.length)
+      products.set(
+        id,
+        references.map((entry) => ({ ...entry, conditional: true })),
+      )
   }
   return products
 }
@@ -411,10 +490,37 @@ export const parseCsafDocument = (input: unknown): FeedDocument[] => {
     const vulnerability = record(value)
     const cve = text(vulnerability.cve)
     if (!CVE_PATTERN.test(cve)) continue
-    const affected = array(record(vulnerability.product_status).known_affected)
-      .map((id) => products.get(text(id)))
-      .filter((entry): entry is AffectedProduct => Boolean(entry))
-      .slice(0, MAX_AFFECTED)
+    const status = record(vulnerability.product_status)
+    const applicable = [
+      ...new Set([
+        ...array(status.known_affected),
+        ...array(status.first_affected),
+        ...array(status.last_affected),
+      ]),
+    ]
+    const uncertain = array(status.under_investigation)
+    const affected = [
+      ...applicable.flatMap((id) => products.get(text(id)) ?? []).map((entry) => ({ ...entry })),
+      ...uncertain
+        .flatMap((id) => products.get(text(id)) ?? [])
+        .map((entry) => ({ ...entry, conditional: true })),
+    ]
+    if (affected.length > MAX_AFFECTED || applicable.length + uncertain.length > MAX_AFFECTED)
+      for (const entry of affected) entry.conditional = true
+    affected.length = Math.min(affected.length, MAX_AFFECTED)
+    const notAffectedIDs = [
+      ...new Set([
+        ...array(status.fixed),
+        ...array(status.first_fixed),
+        ...array(status.known_not_affected),
+      ]),
+    ]
+    const notAffected = notAffectedIDs
+      .flatMap((id) => products.get(text(id)) ?? [])
+      .map((entry) => ({ ...entry }))
+    const notAffectedIncomplete =
+      notAffected.length > MAX_AFFECTED || notAffectedIDs.some((id) => !products.has(text(id)))
+    notAffected.length = Math.min(notAffected.length, MAX_AFFECTED)
     const notes = array(vulnerability.notes).map(record)
     const description = text(
       notes.find((note) => ['summary', 'description'].includes(text(note.category)))?.text ??
@@ -432,6 +538,8 @@ export const parseCsafDocument = (input: unknown): FeedDocument[] => {
       cve,
       set: {
         affected,
+        csafNotAffected: notAffected,
+        csafNotAffectedIncomplete: notAffectedIncomplete,
         ...(Number.isFinite(cvssScore) ? { cvssScore } : {}),
         ...(text(metric.baseSeverity)
           ? { cvssSeverity: text(metric.baseSeverity).toUpperCase() }
@@ -464,8 +572,29 @@ export const mergeCsafDocuments = (documents: FeedDocument[]): FeedDocument[] =>
           entry,
         ]),
       ).values(),
-    ].slice(0, MAX_AFFECTED) as AffectedProduct[]
-    existing.set = { ...existing.set, ...document.set, affected, ...searchKeys(affected) }
+    ].map((entry) => ({ ...(entry as AffectedProduct) }))
+    if (affected.length > MAX_AFFECTED) for (const entry of affected) entry.conditional = true
+    affected.length = Math.min(affected.length, MAX_AFFECTED)
+    const csafNotAffected = [
+      ...new Map(
+        [...array(existing.set.csafNotAffected), ...array(document.set.csafNotAffected)].map(
+          (entry) => [JSON.stringify(entry), entry],
+        ),
+      ).values(),
+    ].map((entry) => ({ ...(entry as AffectedProduct) }))
+    const csafNotAffectedIncomplete =
+      csafNotAffected.length > MAX_AFFECTED ||
+      Boolean(existing.set.csafNotAffectedIncomplete || document.set.csafNotAffectedIncomplete)
+    if (csafNotAffectedIncomplete) for (const entry of csafNotAffected) entry.conditional = true
+    csafNotAffected.length = Math.min(csafNotAffected.length, MAX_AFFECTED)
+    existing.set = {
+      ...existing.set,
+      ...document.set,
+      affected,
+      csafNotAffected,
+      csafNotAffectedIncomplete,
+      ...searchKeys(affected),
+    }
   }
   return [...merged.values()]
 }

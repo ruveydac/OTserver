@@ -39,7 +39,11 @@ export const Vulnerabilities: CollectionConfig = {
     { name: 'modified', type: 'date', index: true },
     { name: 'references', type: 'json' },
     { name: 'affected', type: 'json', label: 'Affected CPE matches' },
+    { name: 'csafAffected', type: 'json', admin: { hidden: true } },
+    { name: 'csafNotAffected', type: 'json', admin: { hidden: true } },
+    { name: 'csafNotAffectedIncomplete', type: 'checkbox', admin: { hidden: true } },
     { name: 'products', type: 'text', admin: { hidden: true }, hasMany: true, index: true },
+    { name: 'csafProducts', type: 'text', admin: { hidden: true }, hasMany: true, index: true },
     {
       name: 'productTokens',
       type: 'text',
@@ -47,6 +51,13 @@ export const Vulnerabilities: CollectionConfig = {
       hasMany: true,
       index: true,
       label: 'Product tokens',
+    },
+    {
+      name: 'csafProductTokens',
+      type: 'text',
+      admin: { hidden: true },
+      hasMany: true,
+      index: true,
     },
     {
       name: 'knownExploited',

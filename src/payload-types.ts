@@ -612,12 +612,15 @@ export interface Asset {
         | 'http'
         | 'https'
         | 'iec61850'
+        | 'lldp'
         | 'modbus-tcp'
         | 'netbios'
         | 'niagara-fox'
         | 'omron-fins'
         | 'profinet'
+        | 'profinet-pnio'
         | 'opc-ua'
+        | 'smb'
         | 's7'
         | 'other'
       )[]
@@ -627,6 +630,10 @@ export interface Asset {
    * Current unconfirmed matches and confirmed unresolved vulnerability findings. Dismissed and resolved findings are excluded.
    */
   vulnerabilityCount?: number | null;
+  /**
+   * Unreviewed catalog matches on this asset, including unconfirmed open findings and uncertain potential matches. Unconfirmed findings appear in both columns until reviewed.
+   */
+  potentialVulnerabilityCount?: number | null;
   lastSeen?: string | null;
   importSource?: string | null;
   sourceVersion?: string | null;
@@ -736,12 +743,15 @@ export interface VirtualSystem {
         | 'http'
         | 'https'
         | 'iec61850'
+        | 'lldp'
         | 'modbus-tcp'
         | 'netbios'
         | 'niagara-fox'
         | 'omron-fins'
         | 'profinet'
+        | 'profinet-pnio'
         | 'opc-ua'
+        | 'smb'
         | 's7'
         | 'other'
       )[]
@@ -1585,6 +1595,8 @@ export interface AssetVulnerabilityReview {
   decidedAt: string;
   reviewerID: string;
   reviewerName?: string | null;
+  rationale?: string | null;
+  disposition?: ('false-positive' | 'not-applicable') | null;
   evidence?:
     | {
         [k: string]: unknown;
@@ -1594,6 +1606,7 @@ export interface AssetVulnerabilityReview {
     | number
     | boolean
     | null;
+  change?: (string | null) | Change;
   updatedAt: string;
   createdAt: string;
 }
@@ -1672,8 +1685,29 @@ export interface Vulnerability {
     | number
     | boolean
     | null;
+  csafAffected?:
+    | {
+        [k: string]: unknown;
+      }
+    | unknown[]
+    | string
+    | number
+    | boolean
+    | null;
+  csafNotAffected?:
+    | {
+        [k: string]: unknown;
+      }
+    | unknown[]
+    | string
+    | number
+    | boolean
+    | null;
+  csafNotAffectedIncomplete?: boolean | null;
   products?: string[] | null;
+  csafProducts?: string[] | null;
   productTokens?: string[] | null;
+  csafProductTokens?: string[] | null;
   knownExploited?: boolean | null;
   kevDateAdded?: string | null;
   kevDueDate?: string | null;
@@ -1828,7 +1862,7 @@ export interface VulnerabilityFeed {
   createdAt: string;
 }
 /**
- * API keys control which collections, resources, tools, and prompts MCP clients can access
+ * Create the MCP key record first, then generate its API key on the saved record.
  *
  * This interface was referenced by `Config`'s JSON-Schema
  * via the `definition` "payload-mcp-api-keys".
@@ -1840,7 +1874,7 @@ export interface PayloadMcpApiKey {
    */
   user: string | User;
   /**
-   * A useful label for the API key.
+   * Enable MCP in Application settings, then connect your client to https://YOUR_OTSERVER_HOST/api/mcp (POST) with Authorization: Bearer <key>. Allow the read tools below.
    */
   label?: string | null;
   /**
@@ -1858,6 +1892,68 @@ export interface PayloadMcpApiKey {
      * Allow clients to find sites.
      */
     find?: boolean | null;
+  };
+  'payload-mcp-tool'?: {
+    /**
+     * Read open findings and resolved vulnerability history for an accessible asset and its installed modules.
+     */
+    getAssetVulnerabilities?: boolean | null;
+    /**
+     * List accepted finding decisions and their OTserver review transitions.
+     */
+    listFindingTypes?: boolean | null;
+    /**
+     * Review one asset/CVE finding. Supply its current revision and rationale; reviewer is the authenticated user.
+     */
+    updateFindingStatus?: boolean | null;
+    /**
+     * Review up to 100 asset/CVE findings with one decision and rationale. Each result reports success or failure; earlier successes are not rolled back.
+     */
+    bulkUpdateFindings?: boolean | null;
+    /**
+     * Read the imported CVE description, affected versions, and publisher references. References are source links, not guaranteed remediation links.
+     */
+    getCveDetails?: boolean | null;
+    /**
+     * Count accessible active assets and open findings. Rank by stored count or by known exploitation and CVSS severity; a partial response is labeled.
+     */
+    getVulnerabilitySummary?: boolean | null;
+    /**
+     * Update editable asset fields. A site change must be made alone and uses the audited identity transfer action.
+     */
+    updateAsset?: boolean | null;
+    /**
+     * Add existing manual tags on an accessible asset by tag ID or exact name.
+     */
+    addTags?: boolean | null;
+    /**
+     * Remove existing manual tags on an accessible asset by tag ID or exact name.
+     */
+    removeTags?: boolean | null;
+    /**
+     * Move one accessible asset to Trash. Never permanently delete it.
+     */
+    deleteAsset?: boolean | null;
+    /**
+     * List accessible Otter scanners and configurations without credentials (requires Otter Config permission).
+     */
+    listScanners?: boolean | null;
+    /**
+     * List signed Otter release versions available to administrators for managed updates.
+     */
+    listOtterVersions?: boolean | null;
+    /**
+     * List site-accessible change records when change management is enabled.
+     */
+    listChanges?: boolean | null;
+    /**
+     * Read a site-accessible change record when change management is enabled.
+     */
+    getChange?: boolean | null;
+    /**
+     * Edit a change using its current revision. All operator-editable plan, transition, and closeout fields are supported; server-owned fields and site cannot be changed.
+     */
+    updateChange?: boolean | null;
   };
   updatedAt: string;
   createdAt: string;
@@ -2307,6 +2403,7 @@ export interface AssetsSelect<T extends boolean = true> {
   protocols?: T;
   status?: T;
   vulnerabilityCount?: T;
+  potentialVulnerabilityCount?: T;
   lastSeen?: T;
   importSource?: T;
   sourceVersion?: T;
@@ -2886,7 +2983,10 @@ export interface AssetVulnerabilityReviewsSelect<T extends boolean = true> {
   decidedAt?: T;
   reviewerID?: T;
   reviewerName?: T;
+  rationale?: T;
+  disposition?: T;
   evidence?: T;
+  change?: T;
   updatedAt?: T;
   createdAt?: T;
 }
@@ -2921,8 +3021,13 @@ export interface VulnerabilitiesSelect<T extends boolean = true> {
   modified?: T;
   references?: T;
   affected?: T;
+  csafAffected?: T;
+  csafNotAffected?: T;
+  csafNotAffectedIncomplete?: T;
   products?: T;
+  csafProducts?: T;
   productTokens?: T;
+  csafProductTokens?: T;
   knownExploited?: T;
   kevDateAdded?: T;
   kevDueDate?: T;
@@ -3072,6 +3177,25 @@ export interface PayloadMcpApiKeysSelect<T extends boolean = true> {
     | T
     | {
         find?: T;
+      };
+  'payload-mcp-tool'?:
+    | T
+    | {
+        getAssetVulnerabilities?: T;
+        listFindingTypes?: T;
+        updateFindingStatus?: T;
+        bulkUpdateFindings?: T;
+        getCveDetails?: T;
+        getVulnerabilitySummary?: T;
+        updateAsset?: T;
+        addTags?: T;
+        removeTags?: T;
+        deleteAsset?: T;
+        listScanners?: T;
+        listOtterVersions?: T;
+        listChanges?: T;
+        getChange?: T;
+        updateChange?: T;
       };
   updatedAt?: T;
   createdAt?: T;
