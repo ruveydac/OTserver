@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createLocalReq, getPayload, handleEndpoints, type Payload } from 'payload'
 
 import config from '@/payload.config'
@@ -662,6 +662,111 @@ describe('MCP inventory access', () => {
     })
     await payload.delete({ collection: 'asset-vulnerability-reviews', id: saved.id })
     await payload.delete({ collection: 'asset-vulnerability-reviews', id: otherReview.id })
+  })
+
+  it('keeps later summary pages inside the MCP key owner’s site scope', async () => {
+    const ObjectId = payload.db.connection.base.Types.ObjectId
+    const visibleSite = new ObjectId(sites[0])
+    const hiddenSite = new ObjectId(sites[1])
+    const visibleAsset = new ObjectId(assets[0])
+    const hiddenAsset = new ObjectId(assets[1])
+    const sourceAsset = await payload.findByID({ collection: 'assets', id: assets[0], depth: 0 })
+    const assetClass = new ObjectId(
+      typeof sourceAsset.assetClass === 'string'
+        ? sourceAsset.assetClass
+        : sourceAsset.assetClass.id,
+    )
+    const now = new Date()
+    const extraAssets = Array.from({ length: 100 }, (_, index) => ({
+      _id: new ObjectId(),
+      uuid: randomUUID(),
+      name: `Paged MCP asset ${index} ${randomUUID()}`,
+      site: visibleSite,
+      assetClass,
+      lifecycle: 'active',
+      status: 'unknown',
+      vulnerabilityCount: 0,
+      createdAt: now,
+      updatedAt: now,
+    }))
+    const lateHiddenAsset = {
+      ...extraAssets[0],
+      _id: new ObjectId(),
+      uuid: randomUUID(),
+      name: `Paged MCP hidden ${randomUUID()}`,
+      site: hiddenSite,
+      vulnerabilityCount: 1,
+    }
+    const reviews = Array.from({ length: 101 }, (_, index) => ({
+      _id: new ObjectId(),
+      asset: visibleAsset,
+      site: visibleSite,
+      cve: `CVE-2098-${10000 + index}`,
+      status: 'dismissed',
+      revision: 1,
+      reviewerID: readerID,
+      decidedAt: now,
+      createdAt: now,
+      updatedAt: now,
+    }))
+    const hiddenReview = {
+      ...reviews[0],
+      _id: new ObjectId(),
+      asset: hiddenAsset,
+      site: hiddenSite,
+    }
+    const storedAssets = payload.db.collections.assets.collection
+    const storedReviews = payload.db.collections['asset-vulnerability-reviews'].collection
+    const admin = await payload.findByID({ collection: 'users', id: adminID })
+    await payload.updateGlobal({
+      slug: 'application-settings',
+      data: { mcpEnabled: true },
+      overrideAccess: false,
+      user: admin,
+    })
+    try {
+      await storedAssets.insertMany([...extraAssets, lateHiddenAsset])
+      await storedReviews.insertMany([...reviews, hiddenReview])
+      const find = vi.spyOn(payload, 'find')
+      try {
+        const response = await callMcp(`Bearer ${key}`, 'tools/call', {
+          name: 'getVulnerabilitySummary',
+          arguments: { topN: 5 },
+        })
+        expect(response.status).toBe(200)
+        const body = await response.text()
+        const summary = JSON.parse(
+          JSON.parse(body.split('\ndata: ')[1].split('\n')[0]).result.content[0].text,
+        )
+        expect(summary.assets).toBeGreaterThanOrEqual(101)
+        expect(summary.byStatus.dismissed).toBe(101)
+        expect(summary.partial).toBe(false)
+        expect(summary.top).toContainEqual(expect.objectContaining({ assetID: assets[2] }))
+        expect(body).not.toContain(lateHiddenAsset.name)
+        const paged = find.mock.calls.filter(
+          ([args]) =>
+            (args.collection === 'assets' || args.collection === 'asset-vulnerability-reviews') &&
+            'and' in (args.where ?? {}) &&
+            (args.where as { and: unknown[] }).and.some(
+              (condition) => 'id' in (condition as object),
+            ),
+        )
+        expect(paged.some(([args]) => args.collection === 'assets')).toBe(true)
+        expect(paged.some(([args]) => args.collection === 'asset-vulnerability-reviews')).toBe(true)
+        expect(
+          paged.every(([args]) => args.overrideAccess === false && args.req?.user?.id === readerID),
+        ).toBe(true)
+      } finally {
+        find.mockRestore()
+      }
+    } finally {
+      await storedReviews.deleteMany({
+        _id: { $in: [...reviews, hiddenReview].map(({ _id }) => _id) },
+      })
+      await storedAssets.deleteMany({
+        _id: { $in: [...extraAssets, lateHiddenAsset].map(({ _id }) => _id) },
+      })
+    }
   })
 
   it('authenticates a regenerated key saved through the REST update path', async () => {

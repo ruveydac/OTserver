@@ -921,8 +921,27 @@ describe('feed parsing', () => {
     ])
 
     expect(() => parseCsafAggregator({ aggregator_version: '1.0' })).toThrow('version 2.0')
+    expect(() =>
+      parseCsafAggregator({
+        aggregator_version: '2.0',
+        csaf_providers: Array.from({ length: 101 }, () => ({})),
+      }),
+    ).toThrow('provider limit')
     expect(() => parseCsafProviderMetadata({ metadata_version: '2.0' })).toThrow('metadata')
     expect(() => parseRolieFeed({ feed: { entry: [], updated: 'invalid' } })).toThrow('ROLIE')
+    expect(() =>
+      parseRolieFeed({
+        feed: {
+          entry: [
+            {
+              updated: '2026-09-11T06:30:00Z',
+              content: { src: 'http://example.test/advisory.json' },
+            },
+          ],
+          updated: '2026-09-11T06:30:00Z',
+        },
+      }),
+    ).toThrow('invalid entry')
     expect(() => parseCsafDocument({ document: {}, vulnerabilities: [] })).toThrow('version 2.0')
     expect(
       parseCsafAggregator({
