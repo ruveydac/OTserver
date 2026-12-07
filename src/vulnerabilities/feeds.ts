@@ -8,7 +8,7 @@ import {
 } from 'payload'
 
 import { writeAudit } from '../collections/AuditLogs'
-import { record } from './matching'
+import { type AffectedProduct, array, record } from './matching'
 import { recountAssetVulnerabilities } from './match'
 import { rawCollection } from '../integrations/payload/catalog'
 import { systemRequest } from '../integrations/payload/requests'
@@ -100,6 +100,9 @@ const csafImporter = (payload: Payload) => {
   const statuses = new Map<string, string>()
   const merged = new Map<string, FeedDocument>()
   const seen = new Set<string>()
+  const previousAffected = new Map<string, AffectedProduct[]>()
+  const previousNotAffected = new Map<string, AffectedProduct[]>()
+  const previousIncomplete = new Map<string, boolean>()
 
   const write = async (documents: FeedDocument[]): Promise<void> => {
     const touched = new Map<string, FeedDocument>()
@@ -119,26 +122,135 @@ const csafImporter = (payload: Payload) => {
         depth: 0,
         overrideAccess: true,
         pagination: false,
-        select: { cve: true, status: true },
+        select: {
+          affected: true,
+          csafAffected: true,
+          csafNotAffected: true,
+          csafNotAffectedIncomplete: true,
+          cve: true,
+          status: true,
+        },
         where: { cve: { in: cves } },
       })
       for (const cve of cves) statuses.set(cve, '')
-      for (const doc of result.docs) statuses.set(doc.cve, doc.status || '')
+      for (const doc of result.docs) {
+        statuses.set(doc.cve, doc.status || '')
+        previousAffected.set(
+          doc.cve,
+          array(
+            doc.csafAffected ?? (doc.status === 'CSAF' ? doc.affected : []),
+          ) as AffectedProduct[],
+        )
+        previousNotAffected.set(doc.cve, array(doc.csafNotAffected) as AffectedProduct[])
+        previousIncomplete.set(doc.cve, Boolean(doc.csafNotAffectedIncomplete))
+      }
     }
     // ponytail: only CSAF-owned or absent records are rewritten so NVD evidence survives. A stub
     // created by another source before NVD/CSAF saw the CVE keeps its weaker data; widen the check
     // to "no affected entries" if those stubs ever become visible.
     await upsertVulnerabilities(
       payload,
-      values.filter(({ cve }) => ['', 'CSAF'].includes(statuses.get(cve) ?? '')),
+      values.filter(({ cve }) => ['', 'CSAF', 'Enrichment only'].includes(statuses.get(cve) ?? '')),
     )
+    for (let index = 0; index < values.length; index += BATCH_SIZE) {
+      await collection.bulkWrite(
+        values.slice(index, index + BATCH_SIZE).map(({ cve, set }) => {
+          const old = previousAffected.get(cve) ?? []
+          const oldNotAffected = previousNotAffected.get(cve) ?? []
+          const combined =
+            old.length || oldNotAffected.length || previousIncomplete.get(cve)
+              ? mergeCsafDocuments([
+                  {
+                    cve,
+                    set: {
+                      affected: old,
+                      csafNotAffected: oldNotAffected,
+                      csafNotAffectedIncomplete: previousIncomplete.get(cve),
+                    },
+                  },
+                  {
+                    cve,
+                    set: {
+                      affected: set.affected,
+                      csafNotAffected: set.csafNotAffected,
+                      csafNotAffectedIncomplete: set.csafNotAffectedIncomplete,
+                    },
+                  },
+                ])[0]!.set
+              : set
+          return {
+            updateOne: {
+              filter: { cve },
+              update: {
+                $set: {
+                  csafAffected: combined.affected,
+                  csafNotAffected: combined.csafNotAffected,
+                  csafNotAffectedIncomplete: combined.csafNotAffectedIncomplete,
+                  csafProducts: combined.products,
+                  csafProductTokens: combined.productTokens,
+                },
+              },
+            },
+          }
+        }),
+      )
+    }
   }
 
   return {
     count: () => merged.size,
     finish: async (replace: boolean) => {
       // An incomplete snapshot must not delete advisories that a skipped document still owns.
-      if (replace) await collection.deleteMany({ cve: { $nin: [...seen] }, status: 'CSAF' })
+      if (!replace) return
+      const documents = [...merged.values()]
+      for (let index = 0; index < documents.length; index += BATCH_SIZE) {
+        await collection.bulkWrite(
+          documents.slice(index, index + BATCH_SIZE).map(({ cve, set }) => ({
+            updateOne: {
+              filter: { cve },
+              update: {
+                $set: {
+                  csafAffected: set.affected,
+                  csafNotAffected: set.csafNotAffected,
+                  csafNotAffectedIncomplete: set.csafNotAffectedIncomplete,
+                  csafProducts: set.products,
+                  csafProductTokens: set.productTokens,
+                },
+              },
+            },
+          })),
+        )
+      }
+      await collection.updateMany(
+        { cve: { $nin: [...seen] }, csafAffected: { $exists: true } },
+        {
+          $unset: {
+            csafAffected: '',
+            csafNotAffected: '',
+            csafNotAffectedIncomplete: '',
+            csafProducts: '',
+            csafProductTokens: '',
+          },
+        },
+      )
+      // shortcut: shared descriptions may outlive CSAF; keep them until feed-specific provenance exists.
+      await collection.updateMany(
+        {
+          cve: { $nin: [...seen] },
+          status: 'CSAF',
+          $or: [{ knownExploited: true }, { icsAdvisory: { $exists: true } }],
+        },
+        {
+          $set: {
+            status: 'Enrichment only',
+            affected: [],
+            products: [],
+            productTokens: [],
+            updatedAt: new Date(),
+          },
+        },
+      )
+      await collection.deleteMany({ cve: { $nin: [...seen] }, status: 'CSAF' })
     },
     write,
   }
@@ -165,6 +277,14 @@ export const upsertVulnerabilities = async (
   }
 }
 
+const clearUnownedEnrichment = async (payload: Payload): Promise<void> => {
+  await rawCollection(payload, 'vulnerabilities').deleteMany({
+    status: 'Enrichment only',
+    knownExploited: { $ne: true },
+    icsAdvisory: { $exists: false },
+  })
+}
+
 const clearRemovedKevEntries = async (payload: Payload, cves: string[]): Promise<void> => {
   await rawCollection(payload, 'vulnerabilities').updateMany(
     { cve: { $nin: cves }, knownExploited: true },
@@ -181,6 +301,7 @@ const clearRemovedKevEntries = async (payload: Payload, cves: string[]): Promise
       },
     },
   )
+  await clearUnownedEnrichment(payload)
 }
 
 const clearRemovedIcsEntries = async (payload: Payload, cves: string[]): Promise<void> => {
@@ -191,6 +312,7 @@ const clearRemovedIcsEntries = async (payload: Payload, cves: string[]): Promise
       $unset: { icsAdvisory: '', icsDistribution: '', icsHeadquarters: '', icsSectors: '' },
     },
   )
+  await clearUnownedEnrichment(payload)
 }
 
 const feedState = async (payload: Payload, source: string) => {
@@ -607,7 +729,7 @@ const runSync = async (
       const importer = csafImporter(payload)
       const snapshot = await loadCsafSnapshot(
         fetchFeed,
-        previousState,
+        previousFeed?.status === 'ready' ? previousState : {},
         configuredCustomFeeds,
         async (batch) => {
           await assertActive()
@@ -623,7 +745,10 @@ const runSync = async (
           count: snapshot.unavailable.length,
           sample: snapshot.unavailable.slice(0, 10),
         })
-      const incomplete = snapshot.invalid.length > 0 || snapshot.missing.length > 0
+      const incomplete =
+        snapshot.invalid.length > 0 ||
+        snapshot.missing.length > 0 ||
+        snapshot.unavailable.length > 0
       if (snapshot.changed) {
         await importer.finish(!incomplete)
         loaded += importer.count()
@@ -632,6 +757,7 @@ const runSync = async (
       const skipped = [
         skippedSummary(snapshot.invalid, 'Invalid files skipped'),
         skippedSummary(snapshot.missing, 'Missing files skipped'),
+        skippedSummary(snapshot.unavailable, 'Unavailable files skipped'),
       ]
         .filter(Boolean)
         .join(' | ')

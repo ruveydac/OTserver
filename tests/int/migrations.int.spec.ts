@@ -15,7 +15,8 @@ const legacyMigrations = migrations.filter(
   (migration) =>
     migration !== otterProtocolDefaults &&
     migration.name !== '20261206_120000_vulnerability_applicability' &&
-    migration.name !== '20261206_180000_potential_vulnerability_count',
+    migration.name !== '20261206_180000_potential_vulnerability_count' &&
+    migration.name !== '20261206_200000_csaf_all_versions',
 )
 
 beforeAll(async () => {

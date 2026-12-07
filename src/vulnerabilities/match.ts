@@ -37,6 +37,8 @@ export const vulnerabilityCandidateQuery = (asset: AssetMatchInput): Where | und
     or: [
       ...(keys.length ? [{ products: { in: keys } }] : []),
       ...(tokens.length ? [{ productTokens: { in: tokens } }] : []),
+      ...(keys.length ? [{ csafProducts: { in: keys } }] : []),
+      ...(tokens.length ? [{ csafProductTokens: { in: tokens } }] : []),
     ],
   }
 }
@@ -70,6 +72,9 @@ export const findAllAssetVulnerabilities = async (
       ...(access.req ? { req: access.req } : {}),
       select: {
         affected: true,
+        csafAffected: true,
+        csafNotAffected: true,
+        csafNotAffectedIncomplete: true,
         cve: true,
         cvssScore: true,
         cvssSeverity: true,

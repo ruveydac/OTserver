@@ -3,6 +3,8 @@ export type AffectedProduct = {
   conditional?: boolean
   orderNumber?: string
   simple?: boolean
+  source?: 'CSAF'
+  versionScheme?: 'semver'
   part: string
   product: string
   vendor: string
@@ -15,6 +17,9 @@ export type AffectedProduct = {
 
 export type VulnerabilityCandidate = {
   affected?: AffectedProduct[] | null
+  csafAffected?: AffectedProduct[] | null
+  csafNotAffected?: AffectedProduct[] | null
+  csafNotAffectedIncomplete?: boolean | null
   cve: string
   cvssScore?: null | number
   cvssSeverity?: null | string
@@ -195,14 +200,14 @@ export const describeConstraint = (entry: AffectedProduct): string => {
 /** A dash carries no version; a wildcard explicitly applies to every reported version. */
 export const satisfiesConstraint = (version: string, entry: AffectedProduct): boolean => {
   const exact = entry.version
-  if (exact && exact !== '*' && exact !== '-') return compareVersions(version, exact) === 0
+  if (exact && exact !== '*' && exact !== '-' && compareVersions(version, exact) !== 0) return false
   if (
     !entry.versionStartIncluding &&
     !entry.versionStartExcluding &&
     !entry.versionEndIncluding &&
     !entry.versionEndExcluding
   )
-    return exact === '*'
+    return exact === '*' || (Boolean(exact) && exact !== '-')
   if (entry.versionStartIncluding && compareVersions(version, entry.versionStartIncluding) < 0)
     return false
   if (entry.versionStartExcluding && compareVersions(version, entry.versionStartExcluding) <= 0)
@@ -320,7 +325,24 @@ export const matchAssetVulnerabilities = (
   for (const candidate of candidates) {
     let match: VulnerabilityMatch | undefined
     let bestProductScore = -1
-    const affected = array(candidate.affected) as AffectedProduct[]
+    const affected = [
+      ...(array(
+        candidate.status === 'CSAF'
+          ? (candidate.csafAffected ?? candidate.affected)
+          : candidate.affected,
+      ) as AffectedProduct[]),
+      ...(candidate.status === 'CSAF'
+        ? []
+        : (array(candidate.csafAffected) as AffectedProduct[]).map((entry) => ({
+            ...entry,
+            source: 'CSAF' as const,
+          }))),
+    ].map((entry) =>
+      (candidate.status === 'CSAF' || entry.source === 'CSAF') &&
+      /^vers:all\/\*?$/.test(entry.version)
+        ? { ...entry, version: '*' }
+        : entry,
+    )
     const identified = affected.filter(
       (entry) => productIdentity(model, entry.product) || orderIdentity(asset, entry),
     )
@@ -399,7 +421,9 @@ export const matchAssetVulnerabilities = (
         continue
       for (const item of evidence) {
         const comparable =
-          versionIsComparable(item.version) &&
+          (entry.versionScheme === 'semver'
+            ? /^v?\d+\.\d+\.\d+$/i.test(item.version)
+            : versionIsComparable(item.version)) &&
           ![
             entry.version,
             entry.versionStartIncluding,
@@ -414,6 +438,7 @@ export const matchAssetVulnerabilities = (
           comparable &&
           !entry.conditional &&
           (candidate.status === 'CSAF' ||
+            entry.source === 'CSAF' ||
             entry.simple === true ||
             (!candidate.status && !entry.cpe)) &&
           (entry.part === 'h'
@@ -470,7 +495,36 @@ export const matchAssetVulnerabilities = (
         break
       }
     }
-    if (match) matches.push(match)
+    if (match) {
+      const contradicted =
+        array(candidate.csafNotAffected).length > 0 &&
+        matchAssetVulnerabilities(asset, [
+          {
+            cve: candidate.cve,
+            status: 'CSAF',
+            affected: candidate.csafNotAffected,
+          },
+        ]).some(
+          (entry) =>
+            entry.confidence === 'supported' &&
+            similarity(normalizeKey(entry.matchedVendor), normalizeKey(match.matchedVendor)) >=
+              VENDOR_SIMILARITY &&
+            productSearchKey(entry.matchedProduct) === productSearchKey(match.matchedProduct) &&
+            entry.versionEvidence === match.versionEvidence &&
+            compareVersions(entry.version, match.version) === 0,
+        )
+      matches.push(
+        contradicted || candidate.csafNotAffectedIncomplete
+          ? {
+              ...match,
+              confidence: 'potential',
+              reason: contradicted
+                ? 'The catalog has conflicting affected and not-affected product evidence.'
+                : 'Some not-affected CSAF products could not be checked.',
+            }
+          : match,
+      )
+    }
   }
   return matches
 }

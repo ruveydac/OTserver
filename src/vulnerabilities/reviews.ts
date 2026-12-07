@@ -123,6 +123,9 @@ export const reassessConfirmedReview = async (
     ...(req ? { req } : {}),
     select: {
       affected: true,
+      csafAffected: true,
+      csafNotAffected: true,
+      csafNotAffectedIncomplete: true,
       cve: true,
       cvssScore: true,
       cvssSeverity: true,
@@ -144,14 +147,20 @@ export const reassessConfirmedReview = async (
     ).length
   )
     return unknown('More specific product metadata is needed to reassess this finding.')
-  if (!candidate.affected?.length)
+  const affected = [
+    ...(candidate.status === 'CSAF'
+      ? (candidate.csafAffected ?? candidate.affected ?? [])
+      : candidate.affected || []),
+    ...(candidate.status === 'CSAF' ? [] : candidate.csafAffected || []),
+  ]
+  if (!affected.length)
     return unknown('The catalog entry has no affected-version criteria to compare.')
   const [match] = matchAssetVulnerabilities(asset, [candidate])
   if (match?.confidence === 'potential')
     return unknown(match.reason || 'The current evidence does not establish applicability.')
   if (match) return { assessment: 'matched' as const }
   if (
-    !candidate.affected.some(
+    !affected.some(
       ({ part, product }) =>
         versionEvidence(asset, part === 'o' && /(?:^|_)firmware$/.test(product) ? 'a' : part)
           .length,

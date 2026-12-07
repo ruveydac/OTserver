@@ -1685,8 +1685,29 @@ export interface Vulnerability {
     | number
     | boolean
     | null;
+  csafAffected?:
+    | {
+        [k: string]: unknown;
+      }
+    | unknown[]
+    | string
+    | number
+    | boolean
+    | null;
+  csafNotAffected?:
+    | {
+        [k: string]: unknown;
+      }
+    | unknown[]
+    | string
+    | number
+    | boolean
+    | null;
+  csafNotAffectedIncomplete?: boolean | null;
   products?: string[] | null;
+  csafProducts?: string[] | null;
   productTokens?: string[] | null;
+  csafProductTokens?: string[] | null;
   knownExploited?: boolean | null;
   kevDateAdded?: string | null;
   kevDueDate?: string | null;
@@ -3000,8 +3021,13 @@ export interface VulnerabilitiesSelect<T extends boolean = true> {
   modified?: T;
   references?: T;
   affected?: T;
+  csafAffected?: T;
+  csafNotAffected?: T;
+  csafNotAffectedIncomplete?: T;
   products?: T;
+  csafProducts?: T;
   productTokens?: T;
+  csafProductTokens?: T;
   knownExploited?: T;
   kevDateAdded?: T;
   kevDueDate?: T;

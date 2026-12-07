@@ -324,17 +324,28 @@ The scanner-source fallback is low quality. User-entered import overrides are hu
   when automatic applicability becomes uncertain. Back up and run `pnpm migrate` for
   `20261206_120000_vulnerability_applicability` before serving upgraded inventory counts; reimport
   NVD feeds to re-evaluate older entries that lack configuration evidence.
+- CSAF `vers:all/` and CISA's `vers:all/*` mean all versions only for an exact product with a
+  recorded comparable version. Bounded numeric `vers:semver/>=X|<Y` requires a three-part recorded
+  version; other unsupported VERS expressions remain potential. Back up and
+  run `pnpm migrate` for `20261206_200000_csaf_all_versions` to recount existing assets.
+- CSAF explicitly affected first/last versions are matchable. Under-investigation products are
+  potential, and a matching not-affected or fixed CSAF version makes a positive match potential
+  rather than silently overriding the human review.
 - CSAF sources are the CERT@VDE aggregator, the isidaten provider directory, and CISA OT/IT ROLIE
   feeds. Support both ROLIE feeds and provider-metadata directory distributions (`index.txt` and
-  `changes.csv`). Refresh CSAF as one snapshot and never overwrite NVD-owned records with CSAF data.
-  A complete snapshot replaces the catalog and removes delisted CVEs. If any feed, provider file, or
+  `changes.csv`). Refresh CSAF as one snapshot. Preserve NVD-owned fields while retaining separate
+  CSAF affected-product evidence for the same CVE; reimport CSAF to populate that evidence and
+  reimport NVD years for complete applicability after upgrading.
+  A complete snapshot replaces CSAF evidence and removes delisted CVEs unless KEV or ICS still owns
+  enrichment; retain those records without CSAF applicability. If any feed, provider file, or
   advisory is malformed or missing offline, skip it, merge the readable documents, and preserve the
   existing records that a skipped file may own; report the skipped files in the source status. Only a
   complete snapshot may delete CSAF records. Import each advisory batch as it downloads instead of
   waiting for the whole snapshot, and record a per-file line in the source import log when the file's
   records are written; log imports only, never downloads. Publishers sometimes index an advisory they
   never served (CISA's IT feed listed `va-26-274-03.json`); a 404 confirmed by a second request is
-  skipped, logged, and bounded by `MAX_CSAF_UNAVAILABLE`. Directory distributions can be enormous
+  skipped, logged, marks the snapshot partial so earlier records survive, and is bounded by
+  `MAX_CSAF_UNAVAILABLE`. Directory distributions can be enormous
   (the isidaten aggregator lists hundreds of thousands of VEX documents). Stop adding directory
   entries at `MAX_CSAF_DOCUMENTS`, report the remaining directories as skipped, and import the
   bounded snapshot as partial; one oversized directory must never fail every CSAF source.

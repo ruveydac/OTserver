@@ -32,6 +32,7 @@ import {
   feedUnavailable,
   MISSING_OFFLINE_FILE,
   readFeed,
+  searchKeys,
   FIRST_NVD_YEAR,
   ICS_ADVISORY_URL,
   initializeVulnerabilityFeeds,
@@ -160,7 +161,8 @@ describe('version evaluation', () => {
     expect(satisfiesConstraint('0.9', range)).toBe(false)
     expect(describeConstraint(range)).toBe('>= 1.0, < 2.9')
 
-    expect(satisfiesConstraint('3.0', { ...range, version: '3.0' })).toBe(true)
+    expect(satisfiesConstraint('2.5', { ...range, version: '2.5' })).toBe(true)
+    expect(satisfiesConstraint('3.0', { ...range, version: '3.0' })).toBe(false)
     expect(satisfiesConstraint('2.5', { ...range, version: '3.0' })).toBe(false)
     expect(
       satisfiesConstraint('2.9', {
@@ -222,6 +224,34 @@ describe('feed parsing', () => {
     expect(parseCpe('cpe:2.3:a:vendor:product\\:with\\:colons:1.0:*:*:*:*:*:*:*')).toMatchObject({
       product: 'product:with:colons',
     })
+    expect(parseCpe('cpe:2.3:a:vendor:product:1.0:update:*:*:*:*:*:*')).toMatchObject({
+      conditional: true,
+    })
+    expect(
+      matchAssetVulnerabilities({ vendor: 'Vendor', model: 'Product', firmwareVersion: '1.0' }, [
+        {
+          cve: 'CVE-2099-0344',
+          status: 'Analyzed',
+          affected: affectedProducts([
+            {
+              nodes: [
+                {
+                  operator: 'OR',
+                  cpeMatch: [
+                    {
+                      vulnerable: true,
+                      criteria: 'cpe:2.3:a:vendor:product:1.0:update:*:*:*:*:*:*',
+                    },
+                  ],
+                },
+              ],
+            },
+          ]),
+        },
+      ]),
+    ).toMatchObject([{ confidence: 'potential' }])
+    expect(parseCpe('cpe:2.3:x:vendor:product:1.0:*:*:*:*:*:*:*')).toBeUndefined()
+    expect(parseCpe('cpe:2.3:a:vendor:product:1.0')).toBeUndefined()
     expect(parseCpe('cpe:2.3:a:*:product:1.0:*:*:*:*:*:*:*')).toBeUndefined()
     expect(parseCpe('cpe:2.3:a:vendor:*:1.0:*:*:*:*:*:*:*')).toBeUndefined()
     expect(parseCpe('cpe:/a:legacy')).toBeUndefined()
@@ -348,6 +378,86 @@ describe('feed parsing', () => {
     ).toMatchObject([{ confidence: 'potential', reason: expect.stringContaining('conditions') }])
   })
 
+  it('keeps an independent NVD OR alternative supported when a sibling has conditions', () => {
+    const [entry] = affectedProducts([
+      {
+        nodes: [
+          {
+            operator: 'OR',
+            cpeMatch: [
+              {
+                vulnerable: true,
+                criteria: 'cpe:2.3:o:siemens:s7-1500_cpu_firmware:*:*:*:*:*:*:*:*',
+                versionEndExcluding: '2.9',
+              },
+            ],
+            children: [
+              {
+                operator: 'AND',
+                cpeMatch: [
+                  {
+                    vulnerable: true,
+                    criteria: 'cpe:2.3:o:siemens:another_firmware:*:*:*:*:*:*:*:*',
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ])
+    expect(entry).toMatchObject({ simple: true })
+    expect(
+      matchAssetVulnerabilities(
+        { vendor: 'Siemens', model: 'S7-1500 CPU', firmwareVersion: 'V2.8.0' },
+        [{ cve: 'CVE-2099-0998', status: 'Analyzed', affected: [entry] }],
+      ),
+    ).toMatchObject([{ confidence: 'supported' }])
+  })
+
+  it('does not support NVD configurations with an unknown node operator', () => {
+    const [entry] = affectedProducts([
+      {
+        nodes: [
+          {
+            operator: 'XOR',
+            cpeMatch: [
+              {
+                vulnerable: true,
+                criteria: 'cpe:2.3:o:siemens:s7-1500_cpu_firmware:*:*:*:*:*:*:*:*',
+              },
+            ],
+          },
+        ],
+      },
+    ])
+    expect(entry.conditional).toBe(true)
+    expect(
+      matchAssetVulnerabilities(
+        { vendor: 'Siemens', model: 'S7-1500 CPU', firmwareVersion: 'V2.8.0' },
+        [{ cve: 'CVE-2099-0998', status: 'Analyzed', affected: [entry] }],
+      ),
+    ).toMatchObject([{ confidence: 'potential' }])
+    expect(
+      affectedProducts([
+        {
+          operator: 'XOR',
+          nodes: [
+            {
+              operator: 'OR',
+              cpeMatch: [
+                {
+                  vulnerable: true,
+                  criteria: 'cpe:2.3:o:siemens:s7-1500_cpu_firmware:*:*:*:*:*:*:*:*',
+                },
+              ],
+            },
+          ],
+        },
+      ])[0],
+    ).toMatchObject({ conditional: true })
+  })
+
   it('keeps old NVD entries without a status outside the automatic count', () => {
     const affected = [
       {
@@ -448,6 +558,291 @@ describe('feed parsing', () => {
       },
     ])
     expect(document.set.products).toContain('6gk56362gs002ac2')
+  })
+
+  it('matches only explicitly affected CSAF product statuses', () => {
+    const documents = parseCsafDocument({
+      document: { csaf_version: '2.0' },
+      product_tree: {
+        branches: [
+          {
+            category: 'vendor',
+            name: 'Rockwell Automation',
+            branches: [
+              {
+                category: 'product_name',
+                name: '1756-ENBT module',
+                branches: ['1.0', '2.0', '3.0', '4.0', '5.0', '6.0'].map((version) => ({
+                  category: 'product_version',
+                  name: version,
+                  product: { product_id: `P${version[0]}` },
+                })),
+              },
+            ],
+          },
+        ],
+      },
+      vulnerabilities: [
+        {
+          cve: 'CVE-2099-0344',
+          product_status: {
+            first_affected: ['P1'],
+            known_affected: ['P2'],
+            last_affected: ['P3'],
+            fixed: ['P4'],
+            known_not_affected: ['P5'],
+            under_investigation: ['P6'],
+          },
+        },
+      ],
+    })
+    expect(documents[0].set.affected).toMatchObject([
+      { version: '2.0' },
+      { version: '1.0' },
+      { version: '3.0' },
+      { version: '6.0', conditional: true },
+    ])
+    expect(documents[0].set.csafNotAffected).toMatchObject([{ version: '4.0' }, { version: '5.0' }])
+    for (const version of ['1.0', '2.0', '3.0'])
+      expect(
+        matchAssetVulnerabilities(
+          { vendor: 'Rockwell Automation', model: '1756-ENBT module', firmwareVersion: version },
+          [{ cve: documents[0].cve, status: 'CSAF', affected: documents[0].set.affected as never }],
+        ),
+      ).toMatchObject([{ confidence: 'supported' }])
+    for (const version of ['4.0', '5.0'])
+      expect(
+        matchAssetVulnerabilities(
+          { vendor: 'Rockwell Automation', model: '1756-ENBT module', firmwareVersion: version },
+          [{ cve: documents[0].cve, status: 'CSAF', affected: documents[0].set.affected as never }],
+        ),
+      ).toEqual([])
+    expect(
+      matchAssetVulnerabilities(
+        { vendor: 'Rockwell Automation', model: '1756-ENBT module', firmwareVersion: '6.0' },
+        [{ cve: documents[0].cve, status: 'CSAF', affected: documents[0].set.affected as never }],
+      ),
+    ).toMatchObject([{ confidence: 'potential' }])
+  })
+
+  it('keeps CSAF installed-product relationships uncertain without both component identities', () => {
+    const [document] = parseCsafDocument({
+      document: { csaf_version: '2.0' },
+      product_tree: {
+        branches: [
+          {
+            category: 'vendor',
+            name: 'Rockwell Automation',
+            branches: [
+              {
+                category: 'product_name',
+                name: '1756-ENBT module',
+                product: { product_id: 'P1' },
+              },
+              {
+                category: 'product_name',
+                name: 'Controller Tool',
+                product: { product_id: 'P2' },
+              },
+            ],
+          },
+        ],
+        relationships: [
+          {
+            category: 'installed_on',
+            product_reference: 'P1',
+            relates_to_product_reference: 'P2',
+            full_product_name: { product_id: 'R1', name: 'Controller Tool on module' },
+          },
+        ],
+      },
+      vulnerabilities: [{ cve: 'CVE-2099-0344', product_status: { known_affected: ['R1'] } }],
+    })
+    expect(document.set.affected).toMatchObject([
+      { product: '1756-ENBT module', conditional: true },
+      { product: 'Controller Tool', conditional: true },
+    ])
+    expect(
+      matchAssetVulnerabilities(
+        { vendor: 'Rockwell Automation', model: '1756-ENBT module', firmwareVersion: '1.2' },
+        [{ cve: document.cve, status: 'CSAF', affected: document.set.affected as never }],
+      ),
+    ).toMatchObject([{ confidence: 'potential' }])
+  })
+
+  it('matches CSAF all-version ranges only with recorded version and exact product evidence', () => {
+    const asset = {
+      vendor: 'Rockwell Automation',
+      model: '1756-ENBT module',
+      firmwareVersion: '1.2',
+    }
+    const entry = {
+      part: 'a',
+      product: '1756-ENBT module',
+      vendor: 'Rockwell Automation',
+      version: 'vers:all/*',
+    }
+    const candidate = { cve: 'CVE-2025-10478', status: 'CSAF', affected: [entry] }
+    expect(matchAssetVulnerabilities(asset, [candidate])).toMatchObject([
+      { confidence: 'supported', constraint: 'all versions' },
+    ])
+    expect(
+      matchAssetVulnerabilities(asset, [
+        { ...candidate, affected: [{ ...entry, version: 'vers:all/' }] },
+      ]),
+    ).toMatchObject([{ confidence: 'supported' }])
+    expect(
+      matchAssetVulnerabilities({ ...asset, firmwareVersion: undefined }, [candidate]),
+    ).toEqual([])
+    expect(
+      matchAssetVulnerabilities({ ...asset, model: '1756-EN2T module' }, [candidate]),
+    ).toMatchObject([{ confidence: 'potential' }])
+    expect(
+      matchAssetVulnerabilities(asset, [
+        { ...candidate, affected: [{ ...entry, conditional: true }] },
+      ]),
+    ).toMatchObject([{ confidence: 'potential' }])
+    expect(matchAssetVulnerabilities(asset, [{ ...candidate, status: 'Modified' }])).toMatchObject([
+      { confidence: 'potential' },
+    ])
+  })
+
+  it('matches only bounded numeric CSAF semver intervals with a recorded three-part version', () => {
+    const [document] = parseCsafDocument({
+      document: { csaf_version: '2.0' },
+      product_tree: {
+        branches: [
+          {
+            category: 'vendor',
+            name: 'Rockwell Automation',
+            branches: [
+              {
+                category: 'product_name',
+                name: '1756-ENBT module',
+                branches: [
+                  {
+                    category: 'product_version_range',
+                    name: 'vers:semver/>=2.0.0|<2.14.1',
+                    product: { product_id: 'P1' },
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+      vulnerabilities: [{ cve: 'CVE-2099-0344', product_status: { known_affected: ['P1'] } }],
+    })
+    expect(document.set.affected).toMatchObject([
+      {
+        version: '*',
+        versionScheme: 'semver',
+        versionStartIncluding: '2.0.0',
+        versionEndExcluding: '2.14.1',
+      },
+    ])
+    const candidate = {
+      cve: document.cve,
+      status: 'CSAF',
+      affected: document.set.affected as never,
+    }
+    const asset = { vendor: 'Rockwell Automation', model: '1756-ENBT module' }
+    expect(
+      matchAssetVulnerabilities({ ...asset, firmwareVersion: 'V2.14.0' }, [candidate]),
+    ).toMatchObject([{ confidence: 'supported' }])
+    expect(matchAssetVulnerabilities({ ...asset, firmwareVersion: '2.14.1' }, [candidate])).toEqual(
+      [],
+    )
+    expect(
+      matchAssetVulnerabilities({ ...asset, firmwareVersion: '2.14' }, [candidate]),
+    ).toMatchObject([{ confidence: 'potential' }])
+    expect(
+      matchAssetVulnerabilities({ ...asset, firmwareVersion: '2.14.0' }, [
+        {
+          ...candidate,
+          affected: [
+            {
+              ...(document.set.affected as object[])[0],
+              version: 'vers:semver/>=2.0.0|!=2.13.0|<2.14.1',
+            },
+          ] as never,
+        },
+      ]),
+    ).toMatchObject([{ confidence: 'potential' }])
+  })
+
+  it('does not confirm a CVE when CSAF explicitly excludes the same recorded product version', () => {
+    const asset = {
+      vendor: 'Rockwell Automation',
+      model: '1756-ENBT module',
+      firmwareVersion: '1.2',
+    }
+    const affected = {
+      part: 'a',
+      product: '1756-ENBT module',
+      vendor: 'Rockwell Automation',
+      version: '*',
+    }
+    expect(
+      matchAssetVulnerabilities(asset, [
+        {
+          cve: 'CVE-2099-0344',
+          status: 'Analyzed',
+          affected: [{ ...affected, simple: true }],
+          csafNotAffected: [{ ...affected, version: '1.2' }],
+        },
+      ]),
+    ).toMatchObject([
+      { confidence: 'potential', reason: expect.stringContaining('conflicting affected') },
+    ])
+    expect(
+      matchAssetVulnerabilities({ ...asset, firmwareVersion: '1.3' }, [
+        {
+          cve: 'CVE-2099-0344',
+          status: 'Analyzed',
+          affected: [{ ...affected, simple: true }],
+          csafNotAffected: [{ ...affected, version: '1.2' }],
+        },
+      ]),
+    ).toMatchObject([{ confidence: 'supported' }])
+    expect(
+      matchAssetVulnerabilities({ ...asset, model: '1756-ENBT module / 1756-EN2T module' }, [
+        {
+          cve: 'CVE-2099-0344',
+          status: 'Analyzed',
+          affected: [{ ...affected, simple: true }],
+          csafNotAffected: [{ ...affected, product: '1756-EN2T module', version: '1.2' }],
+        },
+      ]),
+    ).toMatchObject([{ confidence: 'supported' }])
+    expect(
+      matchAssetVulnerabilities(
+        { vendor: 'Siemens AG', model: 'S7-1500 CPU', firmwareVersion: '2.8' },
+        [
+          {
+            cve: 'CVE-2099-0344',
+            status: 'Analyzed',
+            affected: [
+              {
+                part: 'o',
+                product: 's7-1500_cpu_firmware',
+                vendor: 'siemens',
+                version: '*',
+                simple: true,
+              },
+            ],
+            csafNotAffected: [
+              {
+                part: 'a',
+                product: 'S7-1500 CPU',
+                vendor: 'Siemens AG',
+                version: '2.8',
+              },
+            ],
+          },
+        ],
+      ),
+    ).toMatchObject([{ confidence: 'potential', reason: expect.stringContaining('conflicting') }])
   })
 
   it('parses the CISA KEV catalog', async () => {
@@ -1161,6 +1556,19 @@ describe('feed parsing', () => {
         productTokens: ['controller'],
       },
     })
+    const excluded = Array.from({ length: 201 }, (_, index) => ({
+      ...affected,
+      version: `${index}.0`,
+    }))
+    const [truncated] = mergeCsafDocuments([
+      {
+        cve: 'CVE-2099-0400',
+        set: { affected: [affected], csafNotAffected: excluded.slice(0, 101) },
+      },
+      { cve: 'CVE-2099-0400', set: { affected: [affected], csafNotAffected: excluded.slice(101) } },
+    ])
+    expect(truncated.set.csafNotAffectedIncomplete).toBe(true)
+    expect(truncated.set.csafNotAffected).toHaveLength(200)
   })
 
   it('merges ICS Advisory Project rows per CVE and rejects malformed values', async () => {
@@ -1614,11 +2022,13 @@ describe('asset matching', () => {
       or: [
         { products: { in: ['simatics71500cpu15163pndp'] } },
         { productTokens: { in: ['simatic', 's7', '1500', '1516'] } },
+        { csafProducts: { in: ['simatics71500cpu15163pndp'] } },
+        { csafProductTokens: { in: ['simatic', 's7', '1500', '1516'] } },
       ],
     })
     expect(vulnerabilityCandidateQuery({ vendor: 'Siemens' })).toBeUndefined()
     expect(vulnerabilityCandidateQuery({ model: 'AB' })).toEqual({
-      or: [{ products: { in: ['ab'] } }],
+      or: [{ products: { in: ['ab'] } }, { csafProducts: { in: ['ab'] } }],
     })
     expect(vulnerabilityCandidateQuery({})).toBeUndefined()
   })
@@ -2016,6 +2426,286 @@ describe('vulnerability catalog', () => {
     expect(await recountAssetVulnerabilities(payload)).toBe(0)
   })
 
+  it('retains independently matchable CSAF evidence for an NVD-owned CVE', async () => {
+    const cve = 'CVE-2099-0700'
+    const nvd = {
+      affected: [
+        { part: 'a', product: 'different_controller', vendor: 'Other Vendor', version: '1.0' },
+      ],
+      products: ['differentcontroller'],
+      productTokens: ['different', 'controller'],
+      status: 'Analyzed',
+    }
+    await upsertVulnerabilities(payload, [{ cve, set: nvd }])
+    const csafDownload =
+      (updated: string, overlap: boolean, excluded = false, partial = false, unavailable = false) =>
+      async (url: string) => {
+        if (partial && url === ISIDATEN_CSAF_AGGREGATOR_URL) return Buffer.from('{}')
+        if (url.endsWith('/feed.json') || CISA_CSAF_FEED_URLS.includes(url as never)) {
+          const feed = (await csafRolie()) as {
+            feed: { updated: string; entry: { updated: string }[] }
+          }
+          feed.feed.updated = updated
+          feed.feed.entry[0].updated = updated
+          return Buffer.from(JSON.stringify(feed))
+        }
+        if (url.endsWith('/example-2026-001.json')) {
+          if (unavailable)
+            throw Object.assign(new Error('The indexed advisory is unavailable.'), { status: 404 })
+          const document = (await csafDocument()) as {
+            product_tree: { branches: { branches: { branches: object[] }[] }[] }
+            vulnerabilities: {
+              cve: string
+              product_status: Record<string, string[]>
+            }[]
+          }
+          if (overlap) document.vulnerabilities[0].cve = cve
+          if (excluded) {
+            document.product_tree.branches[0].branches[0].branches.push({
+              category: 'product_version',
+              name: '34.014',
+              product: { product_id: 'CSAFPID-0002' },
+            })
+            document.vulnerabilities[0].product_status.known_not_affected = ['CSAFPID-0002']
+          }
+          return Buffer.from(JSON.stringify(document))
+        }
+        return downloadFixtures(url)
+      }
+    try {
+      await syncVulnerabilityFeeds(payload, {
+        source: 'csaf',
+        force: true,
+        download: csafDownload('2026-09-11T07:00:00Z', true),
+      })
+      const [stored] = (
+        await payload.find({
+          collection: 'vulnerabilities',
+          overrideAccess: true,
+          where: { cve: { equals: cve } },
+        })
+      ).docs
+      expect(stored).toMatchObject({
+        affected: nvd.affected,
+        csafAffected: [{ product: 'CSAF Test Controller', versionEndExcluding: '34.015' }],
+        csafProducts: ['csaftestcontroller'],
+        status: 'Analyzed',
+      })
+      const asset = {
+        vendor: 'CSAF Test Vendor',
+        model: 'CSAF Test Controller',
+        firmwareVersion: '34.014',
+      }
+      expect((await findAssetVulnerabilities(payload, asset))[0]).toMatchObject({
+        cve,
+        confidence: 'supported',
+      })
+      await upsertVulnerabilities(payload, [{ cve, set: nvd }])
+      expect((await findAssetVulnerabilities(payload, asset))[0]?.cve).toBe(cve)
+      await syncVulnerabilityFeeds(payload, {
+        source: 'csaf',
+        force: true,
+        download: csafDownload('2026-09-11T07:30:00Z', true, true),
+      })
+      expect(await findAssetVulnerabilities(payload, asset)).toEqual([])
+      expect((await findPotentialAssetVulnerabilities(payload, asset))[0]).toMatchObject({
+        cve,
+        reason: expect.stringContaining('conflicting affected'),
+      })
+      await syncVulnerabilityFeeds(payload, {
+        source: 'csaf',
+        force: true,
+        download: csafDownload('2026-09-11T07:45:00Z', true, false, true),
+      })
+      expect((await findPotentialAssetVulnerabilities(payload, asset))[0]).toMatchObject({
+        cve,
+        reason: expect.stringContaining('conflicting affected'),
+      })
+      await syncVulnerabilityFeeds(payload, {
+        source: 'csaf',
+        force: true,
+        download: csafDownload('2026-09-11T07:50:00Z', true, false, false, true),
+      })
+      expect((await findPotentialAssetVulnerabilities(payload, asset))[0]).toMatchObject({
+        cve,
+        reason: expect.stringContaining('conflicting affected'),
+      })
+      expect(
+        (
+          await payload.find({
+            collection: 'vulnerability-feeds',
+            overrideAccess: true,
+            where: { source: { equals: 'csaf' } },
+          })
+        ).docs[0],
+      ).toMatchObject({
+        status: 'partial',
+        error: expect.stringContaining('Unavailable files'),
+      })
+    } finally {
+      await syncVulnerabilityFeeds(payload, {
+        source: 'csaf',
+        force: true,
+        download: csafDownload('2026-09-11T08:00:00Z', false),
+      })
+      const restored = await payload.find({
+        collection: 'vulnerabilities',
+        overrideAccess: true,
+        where: { cve: { equals: cve } },
+      })
+      expect(restored.docs[0].csafAffected).toBeUndefined()
+      await payload.db.collections.vulnerabilities.collection.deleteMany({ cve })
+    }
+  })
+
+  it('keeps KEV and ICS enrichment when a complete CSAF snapshot delists their CVEs', async () => {
+    const cve = 'CVE-2099-0100'
+    const icsCve = 'CVE-2099-0701'
+    const csafCve = 'CVE-2099-0702'
+    const affected = [
+      { part: 'a', product: 'CSAF Test Controller', vendor: 'CSAF Test Vendor', version: '34.014' },
+    ]
+    const keys = searchKeys(affected)
+    const withOverlap = async (url: string) => {
+      if (url.endsWith('/example-2026-001.json')) {
+        const document = (await csafDocument()) as { vulnerabilities: { cve: string }[] }
+        document.vulnerabilities.push({ ...document.vulnerabilities[0], cve: icsCve })
+        return Buffer.from(JSON.stringify(document))
+      }
+      return downloadFixtures(url)
+    }
+    const delisted = async (url: string) => {
+      if (url.endsWith('/feed.json') || CISA_CSAF_FEED_URLS.includes(url as never)) {
+        const feed = (await csafRolie()) as {
+          feed: { updated: string; entry: object[] }
+        }
+        feed.feed.updated = '2099-09-11T08:30:00Z'
+        feed.feed.entry = []
+        return Buffer.from(JSON.stringify(feed))
+      }
+      return withOverlap(url)
+    }
+    try {
+      const icsDocument = parseIcsAdvisories(
+        (await icsCsv()).replaceAll('CVE-2099-0201', icsCve),
+      ).documents.find((entry) => entry.cve === icsCve)!
+      await upsertVulnerabilities(payload, [icsDocument])
+      await syncVulnerabilityFeeds(payload, {
+        source: 'csaf',
+        force: true,
+        download: withOverlap,
+      })
+      await upsertVulnerabilities(payload, [
+        { cve, set: { knownExploited: true, kevName: 'KEV advisory' } },
+        { cve: csafCve, set: { affected, status: 'CSAF', ...keys } },
+      ])
+      const beforeDelisting = (
+        await payload.find({
+          collection: 'vulnerabilities',
+          overrideAccess: true,
+          where: { cve: { equals: icsCve } },
+        })
+      ).docs[0]
+      expect(beforeDelisting).toMatchObject({
+        status: 'CSAF',
+        affected: [{ product: 'CSAF Test Controller' }],
+        icsAdvisory: ['ICSA-26-001-01', 'ICSMA-26-002-01'],
+      })
+      await syncVulnerabilityFeeds(payload, { source: 'csaf', force: true, download: delisted })
+      for (const id of [cve, icsCve]) {
+        const result = await payload.find({
+          collection: 'vulnerabilities',
+          overrideAccess: true,
+          where: { cve: { equals: id } },
+        })
+        expect(result.docs[0]).toMatchObject({
+          status: 'Enrichment only',
+          affected: [],
+          products: [],
+        })
+      }
+      expect(
+        (
+          await payload.find({
+            collection: 'vulnerabilities',
+            overrideAccess: true,
+            where: { cve: { equals: cve } },
+          })
+        ).docs[0].knownExploited,
+      ).toBe(true)
+      expect(
+        (
+          await payload.find({
+            collection: 'vulnerabilities',
+            overrideAccess: true,
+            where: { cve: { equals: icsCve } },
+          })
+        ).docs[0],
+      ).toMatchObject({
+        icsAdvisory: ['ICSA-26-001-01', 'ICSMA-26-002-01'],
+        description: beforeDelisting.description,
+        cvssScore: beforeDelisting.cvssScore,
+        references: beforeDelisting.references,
+      })
+      expect(
+        (
+          await payload.find({
+            collection: 'vulnerabilities',
+            overrideAccess: true,
+            where: { cve: { equals: csafCve } },
+          })
+        ).totalDocs,
+      ).toBe(0)
+      await syncVulnerabilityFeeds(payload, {
+        source: 'csaf',
+        force: true,
+        download: withOverlap,
+      })
+      expect(
+        (
+          await payload.find({
+            collection: 'vulnerabilities',
+            overrideAccess: true,
+            where: { cve: { equals: cve } },
+          })
+        ).docs[0],
+      ).toMatchObject({ status: 'CSAF', affected: [{ product: 'CSAF Test Controller' }] })
+      await syncVulnerabilityFeeds(payload, { source: 'csaf', force: true, download: delisted })
+      await syncVulnerabilityFeeds(payload, {
+        source: 'cisa-kev',
+        force: true,
+        download: downloadFixtures,
+      })
+      expect(
+        (
+          await payload.find({
+            collection: 'vulnerabilities',
+            overrideAccess: true,
+            where: { cve: { equals: cve } },
+          })
+        ).totalDocs,
+      ).toBe(0)
+      await syncVulnerabilityFeeds(payload, {
+        source: 'ics-advisories',
+        force: true,
+        download: downloadFixtures,
+      })
+      expect(
+        (
+          await payload.find({
+            collection: 'vulnerabilities',
+            overrideAccess: true,
+            where: { cve: { equals: icsCve } },
+          })
+        ).totalDocs,
+      ).toBe(0)
+    } finally {
+      await payload.db.collections.vulnerabilities.collection.deleteMany({
+        cve: { $in: [cve, icsCve, csafCve] },
+      })
+    }
+  })
+
   it('keeps cached counts separate when version metadata contains field delimiters', async () => {
     const unaffected = { ...feedDocument, firmwareVersion: '3.0|9', hardwareVersion: '1.0' }
     const affected = { ...feedDocument, firmwareVersion: '3.0', hardwareVersion: '9|1.0' }
@@ -2352,6 +3042,66 @@ describe('vulnerability catalog', () => {
     expect(
       (await payload.findByID({ collection: 'assets', id: asset.id })).potentialVulnerabilityCount,
     ).toBe(0)
+  })
+
+  it('recounts existing CSAF all-version matches without changing review decisions', async () => {
+    const cve = 'CVE-2099-0888'
+    let reviewID: string | undefined
+    await upsertVulnerabilities(payload, [
+      {
+        cve,
+        set: {
+          affected: [
+            {
+              part: 'a',
+              product: '1756-ENBT module',
+              vendor: 'Rockwell Automation',
+              version: 'vers:all/*',
+            },
+          ],
+          products: ['1756enbtmodule'],
+          productTokens: ['1756', 'enbt', 'module'],
+          status: 'CSAF',
+        },
+      },
+    ])
+    try {
+      const asset = await createAsset({
+        name: 'CSAF all-version module',
+        vendor: 'Rockwell Automation',
+        model: '1756-ENBT module',
+        firmwareVersion: '1.2',
+      })
+      expect(asset.vulnerabilityCount).toBe(1)
+      const req = await createLocalReq({ user: adminUser }, payload)
+      const review = await performVulnerabilityReview(
+        asset.id,
+        { action: 'confirm', cve, revision: 0 },
+        req,
+      )
+      reviewID = review.id
+      const ObjectId = payload.db.connection.base.Types.ObjectId
+      await payload.db.collections.assets.collection.updateOne(
+        { _id: new ObjectId(asset.id) },
+        { $set: { vulnerabilityCount: 0 } },
+      )
+      await payload.db.migrate({
+        migrations: migrations.filter(
+          ({ name }) => name === '20261206_200000_csaf_all_versions',
+        ) as never,
+      })
+      expect(
+        (await payload.findByID({ collection: 'assets', id: asset.id })).vulnerabilityCount,
+      ).toBe(1)
+      expect(
+        await payload.findByID({ collection: 'asset-vulnerability-reviews', id: review.id }),
+      ).toMatchObject({ status: 'confirmed', revision: 1 })
+    } finally {
+      if (reviewID)
+        await payload.delete({ collection: 'asset-vulnerability-reviews', id: reviewID })
+      await payload.db.collections.vulnerabilities.collection.deleteMany({ cve })
+      await recountAssetVulnerabilities(payload)
+    }
   })
 
   it('keeps a human-confirmed review open when its automatic match becomes uncertain', async () => {
