@@ -506,7 +506,8 @@ export const Assets: CollectionConfig = {
         update: () => false,
       },
       admin: {
-        description: 'Unreviewed potential matches on this asset. These are not open findings.',
+        description:
+          'Unreviewed catalog matches on this asset, including unconfirmed open findings and uncertain potential matches. Unconfirmed findings appear in both columns until reviewed.',
         position: 'sidebar',
         readOnly: true,
       },

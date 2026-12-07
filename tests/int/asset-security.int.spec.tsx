@@ -141,6 +141,56 @@ beforeEach(() => {
 })
 
 describe('asset Security overview', () => {
+  it('leads with both kinds of pending review and links to the correct decision', async () => {
+    panel.vulnerabilityFindings = [
+      { ...finding(1, 8), status: 'confirmed' },
+      ...Array.from({ length: 26 }, (_, index) => ({
+        ...finding(index + 2, 8),
+        status: 'unconfirmed' as const,
+      })),
+    ]
+    panel.potentialVulnerabilities = [
+      { ...finding(50), match: { ...finding(50).match, reason: 'Product identity uncertain' } },
+      {
+        ...finding(51, 9.8),
+        match: { ...finding(51, 9.8).match, knownExploited: true, reason: 'Version uncertain' },
+      },
+    ]
+    const view = await render()
+    const queue = view.querySelector('.asset-view__review-queue')!
+    expect(view.querySelector('.asset-view__main')?.firstElementChild).toBe(queue)
+    expect(queue.querySelector('h2')?.textContent).toBe('28 matches need review')
+    expect(queue.textContent).toContain('26 unconfirmed open findings')
+    expect(queue.textContent).toContain('2 potential matches')
+    expect(queue.querySelector('a[href*="#finding-"]')?.getAttribute('href')).toBe(
+      '/admin/collections/assets/asset-1/vulnerabilities?page=1#finding-asset-1:CVE-2099-1002',
+    )
+    expect(queue.querySelector('a[href$="#potential-matches"]')?.textContent).toBe(
+      'Review potential matches',
+    )
+    expect(queue.querySelector('.asset-view__review-preview li')?.textContent).toContain(
+      'CVE-2099-1051 on PLC 1 · Known exploited',
+    )
+    expect(view.querySelector('.asset-view__tabs a[href*="security"]')?.textContent).toContain(
+      '28 to review',
+    )
+    expect(view.textContent).toContain('Confirmed findings remain open until you verify')
+    expect(queue.querySelector('a[href="#open-vulnerability-findings"]')?.textContent).toBe(
+      'Work on open findings',
+    )
+  })
+
+  it('does not present a confirmed finding as a pending review', async () => {
+    panel.vulnerabilityFindings = [{ ...finding(1, 8), status: 'confirmed' }]
+    const view = await render()
+    expect(view.querySelector('.asset-view__review-queue h2')?.textContent).toBe(
+      'Review up to date',
+    )
+    expect(view.querySelector('.asset-view__tabs a[href*="security"]')?.textContent).not.toContain(
+      'to review',
+    )
+  })
+
   it('warns when NVD years still need reimporting', async () => {
     vi.mocked(nvdApplicabilityIncomplete).mockResolvedValueOnce(true)
     expect((await render()).textContent).toContain(
@@ -262,6 +312,18 @@ describe('asset Security overview', () => {
     props.doc!.vulnerabilityCount = null
     expect((await render()).textContent).toContain(
       'has not been evaluated against a usable vulnerability catalog',
+    )
+    expect((await render()).querySelector('.asset-view__review-queue h2')?.textContent).toBe(
+      'Assessment unavailable',
+    )
+  })
+
+  it('explains who can make review decisions in read-only scope', async () => {
+    panel.potentialVulnerabilities = [
+      { ...finding(40), match: { ...finding(40).match, reason: 'Uncertain product' } },
+    ]
+    expect((await render()).querySelector('.asset-view__review-queue')?.textContent).toContain(
+      'a decision from someone with site write access',
     )
   })
 

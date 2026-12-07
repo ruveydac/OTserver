@@ -314,15 +314,38 @@ const updateAssetCount = async (
   asset: Asset,
   req: PayloadRequest,
   action: ReviewAction,
+  uncertain: boolean,
 ) => {
   if (await catalogIsLoaded(payload, req))
     return refreshAssetVulnerabilityCount(payload, asset, req)
-  const delta = inputActionDelta(action)
-  if (asset.vulnerabilityCount == null || delta === 0) return
+  const delta =
+    uncertain && action === 'confirm'
+      ? 1
+      : uncertain && action === 'dismiss'
+        ? 0
+        : inputActionDelta(action)
+  const pendingDelta = action === 'confirm' || action === 'dismiss' ? -1 : 0
+  if (
+    (asset.vulnerabilityCount == null || delta === 0) &&
+    (asset.potentialVulnerabilityCount == null || pendingDelta === 0)
+  )
+    return
   await payload.update({
     collection: 'assets',
     id: asset.id,
-    data: { vulnerabilityCount: Math.max(0, asset.vulnerabilityCount + delta) },
+    data: {
+      ...(asset.vulnerabilityCount != null && delta
+        ? { vulnerabilityCount: Math.max(0, asset.vulnerabilityCount + delta) }
+        : {}),
+      ...(asset.potentialVulnerabilityCount != null && pendingDelta
+        ? {
+            potentialVulnerabilityCount: Math.max(
+              0,
+              asset.potentialVulnerabilityCount + pendingDelta,
+            ),
+          }
+        : {}),
+    },
     context: { vulnerabilityCountSync: true },
     overrideAccess: true,
     req,
@@ -538,7 +561,7 @@ export const performVulnerabilityReview = async (
         req,
         targetCollection: 'asset-vulnerability-reviews',
       })
-      await updateAssetCount(req.payload, asset, req, action)
+      await updateAssetCount(req.payload, asset, req, action, liveMatch?.confidence === 'potential')
       return saved
     })
   } catch (error) {

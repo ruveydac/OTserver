@@ -303,12 +303,15 @@ The scanner-source fallback is low quality. User-entered import overrides are hu
 
 ### Vulnerability matching
 
-- Assets store only the derived open and unreviewed potential vulnerability counts. CVE details
+- Assets store only the derived open and unreviewed vulnerability counts. CVE details
   remain in the local vulnerability catalog and are looked up when the asset vulnerability view
   opens. The open count includes unconfirmed matches and confirmed unresolved findings; dismissed
-  and resolved findings are excluded. The potential count includes only unreviewed uncertain
-  matches. Both counts are for that physical asset; assembly detail may also display
-  findings from its active installed modules.
+  and resolved findings are excluded. The potential column counts all unreviewed matches,
+  including unconfirmed open findings and uncertain matches; unconfirmed open findings appear
+  in both columns until reviewed. Both counts are for that physical asset; assembly detail may
+  also display findings from its active installed modules. Run
+  `20261207_120000_pending_vulnerability_review_counts` to recount existing assets before relying
+  on the potential column.
 - Persist human decisions by asset ID and canonical CVE in `asset-vulnerability-reviews`, not in
   feed records or derived asset fields. Confirmed findings remain open when matching evidence
   changes; flag a no-longer-matching finding for human review, and treat missing metadata/catalog

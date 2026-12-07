@@ -279,9 +279,7 @@ const countAssetVulnerabilityTotals = async (
   )
   const statuses = new Map(assetReviews.map(({ cve, status }) => [cve, status]))
   const supported = matches.filter((match) => match.confidence !== 'potential')
-  const potential = matches.filter(
-    ({ cve, confidence }) => confidence === 'potential' && !statuses.has(cve),
-  ).length
+  const potential = matches.filter(({ cve }) => !statuses.has(cve)).length
   const matched = new Set(supported.map(({ cve }) => cve))
   let open = supported.filter(
     ({ cve }) => !['dismissed', 'resolved'].includes(statuses.get(cve) || ''),

@@ -631,7 +631,7 @@ export interface Asset {
    */
   vulnerabilityCount?: number | null;
   /**
-   * Unreviewed potential matches on this asset. These are not open findings.
+   * Unreviewed catalog matches on this asset, including unconfirmed open findings and uncertain potential matches. Unconfirmed findings appear in both columns until reviewed.
    */
   potentialVulnerabilityCount?: number | null;
   lastSeen?: string | null;

@@ -10,6 +10,7 @@ import * as migration_20261121_150000_otter_protocol_defaults from './20261121_1
 import * as migration_20261206_120000_vulnerability_applicability from './20261206_120000_vulnerability_applicability'
 import * as migration_20261206_180000_potential_vulnerability_count from './20261206_180000_potential_vulnerability_count'
 import * as migration_20261206_200000_csaf_all_versions from './20261206_200000_csaf_all_versions'
+import * as migration_20261207_120000_pending_vulnerability_review_counts from './20261207_120000_pending_vulnerability_review_counts'
 
 export const migrations = [
   {
@@ -71,5 +72,10 @@ export const migrations = [
     up: migration_20261206_200000_csaf_all_versions.up,
     down: migration_20261206_200000_csaf_all_versions.down,
     name: '20261206_200000_csaf_all_versions',
+  },
+  {
+    up: migration_20261207_120000_pending_vulnerability_review_counts.up,
+    down: migration_20261207_120000_pending_vulnerability_review_counts.down,
+    name: '20261207_120000_pending_vulnerability_review_counts',
   },
 ]

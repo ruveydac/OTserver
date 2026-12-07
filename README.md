@@ -180,6 +180,12 @@ setting for them. To opt in, clear the corresponding **Disable** checkbox under 
 protocols**. Managed configurations that disable IO-Link require Otter 0.18.0 or newer; disabling CDP
 requires Otter 0.17.0 or newer.
 
+For existing vulnerability catalogs, back up the database and uploads and run `pnpm migrate`
+before relying on the **Potential vulnerability matches** column. The
+`20261207_120000_pending_vulnerability_review_counts` migration recalculates it for existing
+assets so unreviewed open findings also appear there. Keep workers stopped until migration
+finishes.
+
 ## Development and technical guidance
 
 Local development requires Node.js 22, pnpm 10, and a MongoDB 8 replica set:

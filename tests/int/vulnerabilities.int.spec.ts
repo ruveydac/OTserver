@@ -2422,7 +2422,7 @@ describe('vulnerability catalog', () => {
       })
     ).docs
     expect(asset.vulnerabilityCount).toBe(1)
-    expect(asset.potentialVulnerabilityCount).toBe(0)
+    expect(asset.potentialVulnerabilityCount).toBe(1)
     expect(await recountAssetVulnerabilities(payload)).toBe(0)
   })
 
@@ -2922,7 +2922,7 @@ describe('vulnerability catalog', () => {
     ).toMatchObject({ type: 'number', index: true, admin: { readOnly: true } })
     const asset = await createAsset({ ...feedDocument, name: 'Counted PLC' })
     expect(asset.vulnerabilityCount).toBe(1)
-    expect(asset.potentialVulnerabilityCount).toBe(0)
+    expect(asset.potentialVulnerabilityCount).toBe(1)
     expect(asset.fieldProvenance).not.toHaveProperty('vulnerabilityCount')
     expect(asset.fieldProvenance).not.toHaveProperty('potentialVulnerabilityCount')
     expect(asset.fieldProvenance).toMatchObject({
@@ -2943,7 +2943,7 @@ describe('vulnerability catalog', () => {
       id: asset.id,
     })
     expect(replaced.vulnerabilityCount).toBe(1)
-    expect(replaced.potentialVulnerabilityCount).toBe(0)
+    expect(replaced.potentialVulnerabilityCount).toBe(1)
 
     const bare = await createAsset({ name: 'Bare PLC', vendor: 'Siemens AG' })
     expect(bare.vulnerabilityCount).toBe(0)
@@ -2968,6 +2968,41 @@ describe('vulnerability catalog', () => {
     ).toBe(1)
   })
 
+  it('recounts pending decisions on existing assets and clears them after review', async () => {
+    const asset = await createAsset({ ...feedDocument, name: 'Pending review PLC' })
+    try {
+      expect(asset.vulnerabilityCount).toBe(1)
+      expect(asset.potentialVulnerabilityCount).toBe(1)
+      const ObjectId = payload.db.connection.base.Types.ObjectId
+      await payload.db.collections.assets.collection.updateOne(
+        { _id: new ObjectId(asset.id) },
+        { $set: { potentialVulnerabilityCount: 0 } },
+      )
+      await payload.db.migrate({
+        migrations: migrations.filter(
+          ({ name }) => name === '20261207_120000_pending_vulnerability_review_counts',
+        ) as never,
+      })
+      const recounted = await payload.findByID({ collection: 'assets', id: asset.id })
+      expect(recounted.vulnerabilityCount).toBe(1)
+      expect(recounted.potentialVulnerabilityCount).toBe(1)
+
+      await performVulnerabilityReview(
+        asset.id,
+        { action: 'confirm', cve: 'CVE-2099-0001', revision: 0 },
+        await createLocalReq({ user: adminUser }, payload),
+      )
+      const confirmed = await payload.findByID({ collection: 'assets', id: asset.id })
+      expect(confirmed.vulnerabilityCount).toBe(1)
+      expect(confirmed.potentialVulnerabilityCount).toBe(0)
+    } finally {
+      await payload.delete({
+        collection: 'asset-vulnerability-reviews',
+        where: { asset: { equals: asset.id } },
+      })
+    }
+  })
+
   it('recounts legacy NVD matches via the versioned migration', async () => {
     const asset = (
       await payload.find({ collection: 'assets', where: { name: { equals: 'Uncounted PLC' } } })
@@ -2978,6 +3013,7 @@ describe('vulnerability catalog', () => {
       where: { cve: { equals: 'CVE-2099-0001' } },
     })
     const original = stored.docs[0].affected as { simple?: boolean; [key: string]: unknown }[]
+    let uncertainAssetID: string | undefined
     try {
       await raw.updateOne(
         { cve: 'CVE-2099-0001' },
@@ -3019,20 +3055,41 @@ describe('vulnerability catalog', () => {
         ).docs.map(({ id }) => id),
       ).toContain(asset.id)
       const req = await createLocalReq({ user: adminUser }, payload)
+      req.context.vulnerabilityCatalogReady = false
       await performVulnerabilityReview(
         asset.id,
         { action: 'dismiss', cve: 'CVE-2099-0001', revision: 0 },
         req,
       )
-      expect(
-        (await payload.findByID({ collection: 'assets', id: asset.id }))
-          .potentialVulnerabilityCount,
-      ).toBe(0)
+      expect(await payload.findByID({ collection: 'assets', id: asset.id })).toMatchObject({
+        vulnerabilityCount: 0,
+        potentialVulnerabilityCount: 0,
+      })
+
+      const uncertain = await createAsset({ ...feedDocument, name: 'Uncertain review PLC' })
+      uncertainAssetID = uncertain.id
+      expect(uncertain).toMatchObject({ vulnerabilityCount: 0, potentialVulnerabilityCount: 1 })
+      const confirmReq = await createLocalReq({ user: adminUser }, payload)
+      confirmReq.context.vulnerabilityCatalogReady = false
+      await performVulnerabilityReview(
+        uncertain.id,
+        { action: 'confirm', cve: 'CVE-2099-0001', revision: 0 },
+        confirmReq,
+      )
+      expect(await payload.findByID({ collection: 'assets', id: uncertain.id })).toMatchObject({
+        vulnerabilityCount: 1,
+        potentialVulnerabilityCount: 0,
+      })
     } finally {
       await payload.delete({
         collection: 'asset-vulnerability-reviews',
         where: { asset: { equals: asset.id } },
       })
+      if (uncertainAssetID)
+        await payload.delete({
+          collection: 'asset-vulnerability-reviews',
+          where: { asset: { equals: uncertainAssetID } },
+        })
       await raw.updateOne({ cve: 'CVE-2099-0001' }, { $set: { affected: original } })
       await recountAssetVulnerabilities(payload)
     }
@@ -3041,7 +3098,7 @@ describe('vulnerability catalog', () => {
     ).toBe(1)
     expect(
       (await payload.findByID({ collection: 'assets', id: asset.id })).potentialVulnerabilityCount,
-    ).toBe(0)
+    ).toBe(1)
   })
 
   it('recounts existing CSAF all-version matches without changing review decisions', async () => {
@@ -3259,6 +3316,10 @@ describe('vulnerability catalog', () => {
       })
       await decide(cves[1]!, 'confirm', 0)
       await decideWithoutCatalog(cves[2]!, 'confirm', 0)
+      expect(
+        (await payload.findByID({ collection: 'assets', id: asset.id }))
+          .potentialVulnerabilityCount,
+      ).toBe(0)
 
       await (
         payload.db.collections.vulnerabilities.collection as unknown as {
