@@ -8,7 +8,7 @@ import {
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { beforeAll, describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
 import config from '@/payload.config'
 import { siteTypeID } from '../siteType'
 import { ensureAdminRole } from '../../src/collections/UserRoles'
@@ -215,6 +215,8 @@ describe('Otter management controller', () => {
     let userID: string | undefined
     let readerRoleID: string | undefined
     let readerID: string | undefined
+    let noWriteRoleID: string | undefined
+    let noWriteUserID: string | undefined
     let adminID: string | undefined
     let scannerID: string | undefined
     let foreignScannerID: string | undefined
@@ -350,6 +352,34 @@ describe('Otter management controller', () => {
           ),
         ).rejects.toMatchObject({ status: 503 })
       }
+      process.env.OTSERVER_PUBLIC_URL = configuredURL
+      const warn = vi.spyOn(payload.logger, 'warn').mockImplementation(() => {})
+      process.env.OTSERVER_PUBLIC_URL = 'not a parsable url'
+      try {
+        await queueOtterUpdates(
+          await request('/otter/v1/updates', { body: {}, token: `JWT ${login.token}` }),
+        )
+      } catch {
+        // The malformed configuration is the subject; the response is incidental.
+      }
+      expect(warn).toHaveBeenCalledWith(
+        expect.objectContaining({ event: 'otter.controller-url.invalid' }),
+      )
+      // The invalid-configuration warning is reported once per process, not per request.
+      try {
+        await queueOtterUpdates(
+          await request('/otter/v1/updates', { body: {}, token: `JWT ${login.token}` }),
+        )
+      } catch {
+        // The repeat request only proves the warning is not emitted twice.
+      }
+      expect(
+        warn.mock.calls.filter(
+          (call) =>
+            (call[0] as { event?: string } | undefined)?.event === 'otter.controller-url.invalid',
+        ),
+      ).toHaveLength(1)
+      warn.mockRestore()
       process.env.OTSERVER_PUBLIC_URL = configuredURL
       process.env.OTSERVER_PUBLIC_URL = 'http://scanner-host.example'
       await expect(
@@ -658,14 +688,62 @@ describe('Otter management controller', () => {
             }),
           ),
         ).rejects.toMatchObject({ status: 400 })
-      await expect(
-        queueOtterUpdates(
-          await request('/otter/v1/updates', {
-            body: { version: nextVersion, scannerIDs: [foreignScannerID] },
-            token: `JWT ${login.token}`,
-          }),
-        ),
-      ).rejects.toMatchObject({ status: 409 })
+      const foreignQueue = await queueOtterUpdates(
+        await request('/otter/v1/updates', {
+          body: { version: nextVersion, scannerIDs: [foreignScannerID] },
+          token: `JWT ${login.token}`,
+        }),
+      )
+      expect(foreignQueue.status).toBe(202)
+      expect(await foreignQueue.json()).toMatchObject({
+        queued: [],
+        skipped: [
+          {
+            scannerID: foreignScannerID,
+            name: 'Other scanner',
+            reason: `no signed executable for version ${nextVersion} and its platform`,
+          },
+        ],
+      })
+      const missingQueue = await queueOtterUpdates(
+        await request('/otter/v1/updates', {
+          body: { version: nextVersion, scannerIDs: [randomUUID()] },
+          token: `JWT ${login.token}`,
+        }),
+      )
+      expect(missingQueue.status).toBe(202)
+      expect(await missingQueue.json()).toMatchObject({
+        queued: [],
+        skipped: [{ reason: 'not available or not accessible' }],
+      })
+      const mixedResponse = await queueOtterUpdates(
+        await request('/otter/v1/updates', {
+          body: { version: nextVersion, scannerIDs: [scannerID!, foreignScannerID!] },
+          token: `JWT ${login.token}`,
+        }),
+      )
+      expect(mixedResponse.status).toBe(202)
+      const mixed = (await mixedResponse.json()) as {
+        queued: Array<{ id: string; scannerID: string }>
+        skipped: Array<{ scannerID: string }>
+      }
+      expect(mixed.queued).toHaveLength(1)
+      expect(mixed.queued[0]!.scannerID).toBe(scannerID)
+      expect(mixed.skipped).toHaveLength(1)
+      expect(mixed.skipped[0]!.scannerID).toBe(foreignScannerID)
+      await payload.delete({
+        collection: 'otter-updates',
+        id: mixed.queued[0]!.id,
+        overrideAccess: true,
+        user,
+      })
+      await payload.update({
+        collection: 'otter-scanners',
+        context: { otterScannerUpdate: true },
+        data: { currentUpdate: null },
+        id: scannerID!,
+        overrideAccess: true,
+      })
       await payload.update({
         collection: 'otter-scanners',
         context: { otterScannerUpdate: true },
@@ -673,14 +751,17 @@ describe('Otter management controller', () => {
         id: scannerID!,
         overrideAccess: true,
       })
-      await expect(
-        queueOtterUpdates(
-          await request('/otter/v1/updates', {
-            body: { version: nextVersion, scannerIDs: [scannerID] },
-            token: `JWT ${login.token}`,
-          }),
-        ),
-      ).rejects.toMatchObject({ status: 409 })
+      const currentQueue = await queueOtterUpdates(
+        await request('/otter/v1/updates', {
+          body: { version: nextVersion, scannerIDs: [scannerID] },
+          token: `JWT ${login.token}`,
+        }),
+      )
+      expect(currentQueue.status).toBe(202)
+      expect(await currentQueue.json()).toMatchObject({
+        queued: [],
+        skipped: [{ scannerID: scannerID, reason: 'already running this version or a newer one' }],
+      })
       await payload.update({
         collection: 'otter-scanners',
         context: { otterScannerUpdate: true },
@@ -755,14 +836,84 @@ describe('Otter management controller', () => {
         }),
       )
       updateID = ((await queuedAgain.json()) as { queued: Array<{ id: string }> }).queued[0]!.id
-      await expect(
-        queueOtterUpdates(
-          await request('/otter/v1/updates', {
-            body: { version: nextVersion, scannerIDs: [scannerID] },
-            token: `JWT ${login.token}`,
-          }),
-        ),
-      ).rejects.toMatchObject({ status: 409 })
+      const activeQueue = await queueOtterUpdates(
+        await request('/otter/v1/updates', {
+          body: { version: nextVersion, scannerIDs: [scannerID] },
+          token: `JWT ${login.token}`,
+        }),
+      )
+      expect(activeQueue.status).toBe(202)
+      expect(await activeQueue.json()).toMatchObject({
+        queued: [],
+        skipped: [{ scannerID: scannerID, reason: 'already has an update queued or in progress' }],
+      })
+      // A scanner without the update capability is skipped before any update is queued.
+      await payload.update({
+        collection: 'otter-scanners',
+        context: { otterScannerUpdate: true },
+        data: { capabilities: ['scan-v2', 'controller-v1'] },
+        id: scannerID!,
+        overrideAccess: true,
+      })
+      const incompatibleQueue = await queueOtterUpdates(
+        await request('/otter/v1/updates', {
+          body: { version: nextVersion, scannerIDs: [scannerID] },
+          token: `JWT ${login.token}`,
+        }),
+      )
+      expect(incompatibleQueue.status).toBe(202)
+      expect(await incompatibleQueue.json()).toMatchObject({
+        queued: [],
+        skipped: [
+          {
+            scannerID: scannerID,
+            reason: 'not enrolled with a compatible update-capable Otter',
+          },
+        ],
+      })
+      await payload.update({
+        collection: 'otter-scanners',
+        context: { otterScannerUpdate: true },
+        data: { capabilities: ['scan-v2', 'controller-v1', 'update-v1'] },
+        id: scannerID!,
+        overrideAccess: true,
+      })
+      // Otter Config access without site write access cannot queue updates for that site.
+      const readOnlyEmail = `otter-readonly-${randomUUID()}@example.test`
+      const readOnlyRole = await payload.create({
+        collection: 'user-roles',
+        data: {
+          name: `Otter read-only ${randomUUID()}`,
+          otterConfig: true,
+          permissions: [{ site: site.id, access: 'read' }],
+        },
+      })
+      noWriteRoleID = readOnlyRole.id
+      const readOnlyUser = await payload.create({
+        collection: 'users',
+        data: {
+          email: readOnlyEmail,
+          name: 'Read-only Otter operator',
+          password,
+          role: readOnlyRole.id,
+        },
+      })
+      noWriteUserID = readOnlyUser.id
+      const readOnlyLogin = await payload.login({
+        collection: 'users',
+        data: { email: readOnlyEmail, password },
+      })
+      const readOnlyQueue = await queueOtterUpdates(
+        await request('/otter/v1/updates', {
+          body: { version: nextVersion, scannerIDs: [scannerID] },
+          token: `JWT ${readOnlyLogin.token}`,
+        }),
+      )
+      expect(readOnlyQueue.status).toBe(202)
+      expect(await readOnlyQueue.json()).toMatchObject({
+        queued: [],
+        skipped: [{ scannerID: scannerID, reason: 'no write access to its site' }],
+      })
       const wrongScannerReport = await routeRequest(
         '/otter/v1/updates',
         updateID,
@@ -2637,10 +2788,14 @@ describe('Otter management controller', () => {
           .catch(() => {})
       if (userID) await payload.delete({ collection: 'users', id: userID }).catch(() => {})
       if (readerID) await payload.delete({ collection: 'users', id: readerID }).catch(() => {})
+      if (noWriteUserID)
+        await payload.delete({ collection: 'users', id: noWriteUserID }).catch(() => {})
       if (adminID) await payload.delete({ collection: 'users', id: adminID }).catch(() => {})
       if (roleID) await payload.delete({ collection: 'user-roles', id: roleID }).catch(() => {})
       if (readerRoleID)
         await payload.delete({ collection: 'user-roles', id: readerRoleID }).catch(() => {})
+      if (noWriteRoleID)
+        await payload.delete({ collection: 'user-roles', id: noWriteRoleID }).catch(() => {})
       if (siteID) await payload.delete({ collection: 'sites', id: siteID }).catch(() => {})
       if (otherSiteID)
         await payload.delete({ collection: 'sites', id: otherSiteID }).catch(() => {})
@@ -2650,4 +2805,56 @@ describe('Otter management controller', () => {
       else process.env.OTSERVER_OTTER_ENCRYPTION_KEY = oldKey
     }
   }, 120_000)
+
+  it('expires every page of abandoned leases, not just the first hundred', async () => {
+    const site = await payload.create({
+      collection: 'sites',
+      data: { name: `Lease drain ${randomUUID()}`, type: await siteTypeID(payload) },
+    })
+    const scanner = await payload.create({
+      collection: 'otter-scanners',
+      data: { name: 'Lease drain scanner', site: site.id },
+    })
+    const created: string[] = []
+    try {
+      for (let index = 0; index < 105; index += 1) {
+        const run = await payload.create({
+          collection: 'otter-runs',
+          data: {
+            name: `Stale lease ${index}`,
+            site: site.id,
+            scanner: scanner.id,
+            status: 'assigned',
+            leaseExpiresAt: '2000-01-01T00:00:00.000Z',
+          },
+          overrideAccess: true,
+        })
+        created.push(String(run.id))
+      }
+      await expireOtterLeases(payload)
+      const remaining = await payload.find({
+        collection: 'otter-runs',
+        depth: 0,
+        limit: 0,
+        overrideAccess: true,
+        pagination: false,
+        where: {
+          and: [
+            { id: { in: created } },
+            { status: { in: ['assigned', 'running', 'cancel-requested'] } },
+          ],
+        },
+      })
+      expect(remaining.docs).toHaveLength(0)
+    } finally {
+      for (const id of created)
+        await payload.delete({ collection: 'otter-runs', id, overrideAccess: true }).catch(() => {})
+      await payload
+        .delete({ collection: 'otter-scanners', id: scanner.id, overrideAccess: true })
+        .catch(() => {})
+      await payload
+        .delete({ collection: 'sites', id: site.id, overrideAccess: true })
+        .catch(() => {})
+    }
+  })
 })

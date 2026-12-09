@@ -35,6 +35,7 @@ import {
   NVD_FEED_BASE_URL,
   FIRST_NVD_YEAR,
   MAX_CSAF_DIRECTORY_INDEX_BYTES,
+  feedSources,
   type CustomCsafFeed,
   type FeedSource,
 } from './sources'
@@ -393,7 +394,7 @@ export const lastSynchronizedAt = async (
       doc.status === 'ready' && doc.lastSyncedAt ? new Date(doc.lastSyncedAt).getTime() : 0,
     )
     .filter(Boolean)
-  return dates.length === 4 ? new Date(Math.min(...dates)) : undefined
+  return dates.length === feedSources.length ? new Date(Math.min(...dates)) : undefined
 }
 
 export const loadCsafSnapshot = async (

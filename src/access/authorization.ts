@@ -161,7 +161,8 @@ export const canReadSiteDocuments: Access = async ({ req }) => {
       ? { site: { equals: String(req.context.otterScannerSiteID) } }
       : false
   const scannerSiteID = req.context.otterScannerSiteID
-  if (typeof scannerSiteID === 'string') return { site: { equals: scannerSiteID } }
+  if (typeof scannerSiteID === 'string')
+    return req.context.assetImport === true ? { site: { equals: scannerSiteID } } : false
   const authorization = await getAuthorization(req)
   return authorization.isAdmin ? true : { site: { in: authorization.readableSiteIDs } }
 }

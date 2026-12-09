@@ -418,7 +418,32 @@ export async function* inventoryQualityRows({
   }
 }
 
-export const inventoryQualitySummary = async (options: Options) => {
+type InventoryQualitySummary = {
+  assets: number
+  documented: number
+  total: number
+  percentage: number | null
+  unresolved: Record<(typeof inventoryPriorityFields)[number]['value'], number>
+}
+
+// Dashboard KPIs tolerate brief staleness; the cache keeps repeated admin
+// dashboard loads from re-scanning the whole asset table.
+const SUMMARY_CACHE_MS = 60_000
+const summaryCache = new Map<string, { at: number; summary: InventoryQualitySummary }>()
+
+export const inventoryQualitySummary = async (
+  options: Options,
+): Promise<InventoryQualitySummary> => {
+  const principal = options.req?.user ?? options.user
+  const key = [
+    principal?.id ?? 'anonymous',
+    JSON.stringify(options.where ?? null),
+    options.includeDetails ? 'details' : '',
+    options.includeVirtual === false ? 'no-virtual' : '',
+  ].join('|')
+  const now = Date.now()
+  const cached = summaryCache.get(key)
+  if (cached && now - cached.at < SUMMARY_CACHE_MS) return cached.summary
   let assets = 0
   let documented = 0
   const unresolved = Object.fromEntries(
@@ -431,7 +456,7 @@ export const inventoryQualitySummary = async (options: Options) => {
       else unresolved[value]++
     }
   }
-  return {
+  const summary: InventoryQualitySummary = {
     assets,
     documented,
     total: assets * inventoryPriorityFields.length,
@@ -440,4 +465,8 @@ export const inventoryQualitySummary = async (options: Options) => {
       : null,
     unresolved,
   }
+  for (const [entryKey, entry] of summaryCache)
+    if (now - entry.at >= SUMMARY_CACHE_MS) summaryCache.delete(entryKey)
+  summaryCache.set(key, { at: now, summary })
+  return summary
 }

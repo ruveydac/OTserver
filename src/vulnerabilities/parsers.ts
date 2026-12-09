@@ -4,6 +4,7 @@ import {
   productSearchKey,
   record,
   searchTokens,
+  siemensOrderNumberFromProduct,
   text,
 } from './matching'
 import { validateCsafFeedURL } from './sources'
@@ -57,12 +58,17 @@ export const parseCpe = (criteria: unknown): AffectedProduct | undefined => {
     product === '*'
   )
     return undefined
-  return {
+  const cpe = {
     part,
     product,
     vendor,
     version: version || '*',
     ...(parts.slice(6).some((qualifier) => qualifier !== '*') ? { conditional: true } : {}),
+  }
+  const orderNumber = siemensOrderNumberFromProduct(vendor, product)
+  return {
+    ...cpe,
+    ...(orderNumber ? { orderNumber } : {}),
   }
 }
 
@@ -391,6 +397,33 @@ const versionRange = (
       versionStartIncluding: semver[1],
       versionEndExcluding: semver[2],
     }
+  const intdot = value.trim().match(/^vers:intdot\/(.+)$/)
+  if (intdot) {
+    const constraints = intdot[1]
+      .split('|')
+      .map((constraint) => constraint.trim().match(/^(<=|>=|<|>)\s*(\d+(?:\.\d+)*)$/))
+    if (constraints.every(Boolean)) {
+      const bounds: Partial<AffectedProduct> = {}
+      let valid = true
+      for (const constraint of constraints) {
+        const [, operator, version] = constraint!
+        const bound =
+          operator === '>='
+            ? 'versionStartIncluding'
+            : operator === '>'
+              ? 'versionStartExcluding'
+              : operator === '<='
+                ? 'versionEndIncluding'
+                : 'versionEndExcluding'
+        if (bounds[bound]) {
+          valid = false
+          break
+        }
+        bounds[bound] = version
+      }
+      if (valid) return { version: '*', versionScheme: 'intdot', ...bounds }
+    }
+  }
   const match = value.trim().match(/^(<=|>=|<|>)?\s*v?([0-9][a-z0-9._-]*)$/i)
   if (!match) return { version: value || '*' }
   const [, operator, version] = match

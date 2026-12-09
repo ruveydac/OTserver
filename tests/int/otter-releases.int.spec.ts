@@ -583,6 +583,30 @@ describe('GitHub Otter release imports', () => {
     ).toBe(0)
   })
 
+  it('bounds the download buffer when a stream delivers bytes beyond the announced size', async () => {
+    const remote = github()
+    const bytes = remote.files[0]!
+    remote.metadata.assets[0].size = bytes.length - 1
+    const assetUrl = remote.metadata.assets[0].browser_download_url
+    const originalFetch = remote.fetch.getMockImplementation()!
+    remote.fetch.mockImplementation(async (url: string) => {
+      const response = await originalFetch(url)
+      if (url !== assetUrl) return response
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(bytes.subarray(0, bytes.length - 1))
+            controller.enqueue(bytes.subarray(bytes.length - 1))
+            controller.close()
+          },
+        }),
+      )
+    })
+    await expect(executeOtterReleaseSync(payload, { submittedBy: admin.id })).rejects.toThrow(
+      'size does not match',
+    )
+  })
+
   it('handles GitHub redirects and retryable failures without following foreign locations', async () => {
     const remote = github()
     const warning = vi.spyOn(payload.logger, 'warn').mockImplementation(() => undefined as never)
@@ -669,6 +693,19 @@ describe('GitHub Otter release imports', () => {
     } as unknown as Response)
     await expect(executeOtterReleaseSync(payload, { submittedBy: admin.id })).rejects.toThrow(
       'exceeds its size limit',
+    )
+
+    remote.fetch.mockResolvedValueOnce(new Response(JSON.stringify(remote.metadata)))
+    remote.fetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: new Headers(),
+      body: (async function* () {
+        yield Uint8Array.from([1, 2, 3])
+      })(),
+    } as unknown as Response)
+    await expect(executeOtterReleaseSync(payload, { submittedBy: admin.id })).rejects.toThrow(
+      'does not match its metadata',
     )
 
     remote.fetch.mockResolvedValueOnce(new Response(JSON.stringify(remote.metadata)))

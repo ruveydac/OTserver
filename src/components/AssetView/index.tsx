@@ -502,7 +502,8 @@ const AssetView = async (props: DocumentViewServerProps) => {
         await props.payload.find({
           collection: 'tags',
           depth: 1,
-          limit: 1000,
+          // Tag lists must stay complete for selection; tags are bounded admin reference data.
+          limit: 0,
           pagination: false,
           overrideAccess: false,
           req: request,

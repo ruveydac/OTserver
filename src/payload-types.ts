@@ -1476,6 +1476,7 @@ export interface UserRole {
         id?: string | null;
       }[]
     | null;
+  referenceRevision?: number | null;
   updatedAt: string;
   createdAt: string;
 }
@@ -1915,7 +1916,7 @@ export interface PayloadMcpApiKey {
      */
     getCveDetails?: boolean | null;
     /**
-     * Count accessible active assets and open findings. Rank by stored count or by known exploitation and CVSS severity; a partial response is labeled.
+     * Count accessible active assets and open findings. Rank by stored count, or by known exploitation and CVSS severity within the top candidates by count; a partial response is labeled.
      */
     getVulnerabilitySummary?: boolean | null;
     /**
@@ -2917,6 +2918,7 @@ export interface UserRolesSelect<T extends boolean = true> {
         access?: T;
         id?: T;
       };
+  referenceRevision?: T;
   updatedAt?: T;
   createdAt?: T;
 }

@@ -6,6 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { createLocalReq, getPayload, type RequiredDataFromCollectionSlug } from 'payload'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createCatalogMatcher, type Catalog } from '../../src/metadata/catalog'
+import { activeCatalog, catalogRevision } from '../../src/metadata/runtime'
 import { catalog, catalogManifest, matchDeviceMetadata } from '../fixtures/device-metadata'
 import { importMetadata } from '../../src/metadata/import'
 import {
@@ -230,6 +231,13 @@ describe('device metadata', () => {
         }
       },
       (value: Catalog) => {
+        value.devices[0].rules = {
+          field: 'device_type',
+          operator: 'equals',
+          value: 'PLC',
+        }
+      },
+      (value: Catalog) => {
         value.devices[0].rules = { all: [{ field: 'model', operator: 'regex', value: '(a+)+' }] }
       },
       (value: Catalog) => {
@@ -243,6 +251,35 @@ describe('device metadata', () => {
         mutate(changed)
         createCatalogMatcher(changed, 'test')
       }).toThrow()
+  })
+
+  it('contains stored catalogs whose rules the evaluator no longer accepts', async () => {
+    const payload = await getPayload({ config })
+    const original = (
+      await payload.findByID({ collection: 'device-catalog', id: 'active', depth: 0 })
+    ).catalog as Catalog
+    const broken = structuredClone(original)
+    broken.devices[0].rules = { all: [{ field: 'device_type', operator: 'equals', value: 'PLC' }] }
+    try {
+      await payload.update({
+        collection: 'device-catalog',
+        id: 'active',
+        data: { catalog: broken, revision: catalogRevision(broken) },
+        overrideAccess: true,
+      })
+      const active = await activeCatalog(payload)
+      expect(active.revision).toBe(catalogRevision(broken))
+      expect(active.catalog).toEqual(broken)
+      expect(active.match(facts).status).toBe('unmatched')
+    } finally {
+      await payload.update({
+        collection: 'device-catalog',
+        id: 'active',
+        data: { catalog: original, revision: catalogRevision(original) },
+        overrideAccess: true,
+      })
+    }
+    expect((await activeCatalog(payload)).match(facts).status).toBe('matched')
   })
 
   it('implements literal operators, case sensitivity, arrays and nesting without truncation', () => {

@@ -162,7 +162,12 @@ export const refreshOtterReleases: PayloadHandler = async (req) => {
   return Response.json({ jobID: String(job!.id) }, { status: 202 })
 }
 
-const download = async (url: string, limit: number, logger: Payload['logger']): Promise<Buffer> => {
+const download = async (
+  url: string,
+  limit: number,
+  logger: Payload['logger'],
+  expectedSize?: number,
+): Promise<Buffer> => {
   const signal = AbortSignal.timeout(5 * 60_000)
   for (let redirects = 0; redirects <= 3; redirects++) {
     const destination = new URL(url)
@@ -217,14 +222,23 @@ const download = async (url: string, limit: number, logger: Payload['logger']): 
       await response.body.cancel()
       throw new APIError('The GitHub release download exceeds its size limit.', 400)
     }
+    // A known-size download fills one exact buffer; the chunk list plus
+    // Buffer.concat would double the peak for large release assets.
+    const expected = expectedSize ?? 0
+    const buffer = expectedSize ? Buffer.allocUnsafe(expectedSize) : undefined
     const chunks: Buffer[] = []
     let size = 0
+    let offset = 0
     try {
       for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
         size += chunk.length
         if (size > limit)
           throw new APIError('The GitHub release download exceeds its size limit.', 400)
-        chunks.push(Buffer.from(chunk))
+        if (buffer) {
+          const take = Math.min(chunk.length, expected - offset)
+          if (take > 0) buffer.set(chunk.subarray(0, take), offset)
+          offset += take
+        } else chunks.push(Buffer.from(chunk))
       }
     } catch (error) {
       if (error instanceof APIError) throw error
@@ -233,6 +247,11 @@ const download = async (url: string, limit: number, logger: Payload['logger']): 
         'The GitHub release download was interrupted. The import will be retried.',
         503,
       )
+    }
+    if (buffer) {
+      if (size !== expectedSize)
+        throw new APIError('The GitHub release asset size does not match its metadata.', 400)
+      return buffer
     }
     return Buffer.concat(chunks)
   }
@@ -332,10 +351,11 @@ export const executeOtterReleaseSync = async (
         skipped++
         continue
       }
-      const downloaded = await download(asset.url, MAX_OTTER_RELEASE_SIZE, payload.logger)
-      if (downloaded.length !== asset.size)
-        throw new APIError('The GitHub release asset size does not match its metadata.', 400)
-      const binary = await unpackOtterRelease(downloaded)
+      // The download validates its metadata size; keeping the result unbound
+      // lets it be collected before the archive is stored by Payload.
+      const binary = await unpackOtterRelease(
+        await download(asset.url, MAX_OTTER_RELEASE_SIZE, payload.logger, asset.size),
+      )
       const verified = await verifyOtterRelease(binary)
       if (
         verified.target !== asset.target ||

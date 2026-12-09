@@ -4,7 +4,7 @@ export type AffectedProduct = {
   orderNumber?: string
   simple?: boolean
   source?: 'CSAF'
-  versionScheme?: 'semver'
+  versionScheme?: 'intdot' | 'semver'
   part: string
   product: string
   vendor: string
@@ -265,6 +265,34 @@ export const productSearchKey = (product: string): string =>
 
 export const versionIsComparable = (value: string): boolean => /^v?\d+(?:[._]\d+)*$/i.test(value)
 
+const intdotVersionIsComparable = (value: string): boolean => /^v?\d+(?:\.\d+)*$/i.test(value)
+
+export const siemensOrderNumberFromProduct = (
+  vendor: string,
+  product: string,
+): string | undefined => {
+  if (!['siemens', 'siemensag'].includes(normalizeKey(vendor))) return undefined
+  const match = product
+    .replaceAll('_', ' ')
+    .match(/(?:^|[^a-z0-9])(\d[a-z0-9]{3})\s*([a-z0-9]{2,}(?:-[a-z0-9]+)+)(?=$|[^a-z0-9])/i)
+  return match ? `${match[1]} ${match[2]}`.toUpperCase() : undefined
+}
+
+const modelIdentityTokens = (value: string): string[] =>
+  value.toLowerCase().match(/[a-z]+\d+[a-z0-9]*(?:-[a-z0-9]+)*/g) ?? []
+
+/** Identity tokens match when equal or when one only adds a dash-delimited variant segment ("xc216" vs "xc216-2"). */
+const modelIdentityMatches = (left: string, right: string): boolean =>
+  left === right || left.startsWith(`${right}-`) || right.startsWith(`${left}-`)
+
+const modelFamilyTokens = (value: string): string[] => [
+  ...new Set(
+    [...value.matchAll(/(?:^|[^a-z0-9])([a-z]{1,6})[\s_-]*(\d+)/gi)].map(
+      ([, prefix, digits]) => `${prefix.toLowerCase()}${digits[0]}`,
+    ),
+  ),
+]
+
 const productIdentity = (model: string, product: string): boolean => {
   const name = product.replaceAll('_', ' ').replace(/ (?:firmware|software|hardware)$/i, '')
   const tokens = searchTokens(name)
@@ -275,13 +303,18 @@ const productIdentity = (model: string, product: string): boolean => {
   return position >= 0 && tokens.every((token, index) => token === reported[position + index])
 }
 
-const orderIdentity = (asset: AssetMatchInput, entry: AffectedProduct): boolean =>
-  Boolean(
-    entry.orderNumber &&
+const productOrderNumber = (entry: AffectedProduct): string | undefined =>
+  entry.orderNumber || siemensOrderNumberFromProduct(entry.vendor, entry.product)
+
+const orderIdentity = (asset: AssetMatchInput, entry: AffectedProduct): boolean => {
+  const orderNumber = productOrderNumber(entry)
+  return Boolean(
+    orderNumber &&
     [asset.orderNumber, asset.partNumber, asset.catalogNumber].some(
-      (value) => normalizeKey(text(value)) === normalizeKey(entry.orderNumber!),
+      (value) => normalizeKey(text(value)) === normalizeKey(orderNumber),
     ),
   )
+}
 
 const metadataIsResolved = (asset: AssetMatchInput): boolean => {
   const match = record(asset.metadataMatch)
@@ -355,6 +388,33 @@ export const matchAssetVulnerabilities = (
       const entryVendorKey = normalizeKey(entry.vendor || '')
       const entryProductKey = productSearchKey(entry.product || '')
       const entryProductTokens = searchTokens((entry.product || '').replace(/_/g, ' '))
+      const entryModelIDs = modelIdentityTokens(entry.product)
+      const assetModelIDs = modelIdentityTokens(model)
+      const familyProduct = /\b(?:series|family)\b|[/|;]/i.test(entry.product.replaceAll('_', ' '))
+      const sameSeries = familyProduct
+        ? modelFamilyTokens(entry.product).some((family) =>
+            modelFamilyTokens(model).includes(family),
+          )
+        : false
+      const exactOrder = orderIdentity(asset, entry)
+      const entryOrderNumber = productOrderNumber(entry)
+      const assetOrderNumbers = [asset.orderNumber, asset.partNumber, asset.catalogNumber]
+        .map((value) => normalizeKey(text(value)))
+        .filter(Boolean)
+      if (
+        (entryOrderNumber &&
+          assetOrderNumbers.length > 0 &&
+          !assetOrderNumbers.includes(normalizeKey(entryOrderNumber))) ||
+        (entryModelIDs.length > 0 &&
+          assetModelIDs.length > 0 &&
+          !entryModelIDs.some((identity) =>
+            assetModelIDs.some((assetID) => modelIdentityMatches(identity, assetID)),
+          ) &&
+          !sameSeries &&
+          !exactOrder) ||
+        (familyProduct && !sameSeries && !productIdentity(model, entry.product) && !exactOrder)
+      )
+        continue
       const hardwareVendorScore = Math.max(
         similarity(normalizeKey(vendor), entryVendorKey),
         tokenScore(searchTokens(entry.vendor || ''), vendorTokens),
@@ -368,7 +428,6 @@ export const matchAssetVulnerabilities = (
         ...assetProductKeys.map((key) => similarity(key, entryProductKey)),
         tokenScore(entryProductTokens, productTokens),
       )
-      const exactOrder = orderIdentity(asset, entry)
       const firmwareProduct = productIdentity(model, entry.product) || exactOrder
       const isFirmware = /(?:^|_)firmware$/.test(entry.product)
       const isSoftware = /(?:^|_)software$/.test(entry.product)
@@ -423,7 +482,9 @@ export const matchAssetVulnerabilities = (
         const comparable =
           (entry.versionScheme === 'semver'
             ? /^v?\d+\.\d+\.\d+$/i.test(item.version)
-            : versionIsComparable(item.version)) &&
+            : entry.versionScheme === 'intdot'
+              ? intdotVersionIsComparable(item.version)
+              : versionIsComparable(item.version)) &&
           ![
             entry.version,
             entry.versionStartIncluding,
@@ -432,7 +493,11 @@ export const matchAssetVulnerabilities = (
             entry.versionEndExcluding,
           ]
             .filter((value) => value && value !== '*')
-            .some((value) => !versionIsComparable(value!))
+            .some((value) =>
+              entry.versionScheme === 'intdot'
+                ? !intdotVersionIsComparable(value!)
+                : !versionIsComparable(value!),
+            )
         if (comparable && !satisfiesConstraint(item.version, entry)) continue
         const supported =
           comparable &&
@@ -496,29 +561,32 @@ export const matchAssetVulnerabilities = (
       }
     }
     if (match) {
-      const contradicted =
-        array(candidate.csafNotAffected).length > 0 &&
-        matchAssetVulnerabilities(asset, [
-          {
-            cve: candidate.cve,
-            status: 'CSAF',
-            affected: candidate.csafNotAffected,
-          },
-        ]).some(
-          (entry) =>
-            entry.confidence === 'supported' &&
-            similarity(normalizeKey(entry.matchedVendor), normalizeKey(match.matchedVendor)) >=
-              VENDOR_SIMILARITY &&
-            productSearchKey(entry.matchedProduct) === productSearchKey(match.matchedProduct) &&
-            entry.versionEvidence === match.versionEvidence &&
-            compareVersions(entry.version, match.version) === 0,
-        )
+      const exactNotAffected = (array(candidate.csafNotAffected) as AffectedProduct[]).filter(
+        (entry) =>
+          orderIdentity(asset, entry) ||
+          (!/[/|;]/.test(model) && productIdentity(model, entry.product)),
+      )
+      const excluded =
+        exactNotAffected.length > 0
+          ? matchAssetVulnerabilities(asset, [
+              {
+                cve: candidate.cve,
+                status: 'CSAF',
+                affected: exactNotAffected,
+              },
+            ]).find(
+              (entry) =>
+                entry.confidence === 'supported' &&
+                entry.versionEvidence === match.versionEvidence &&
+                compareVersions(entry.version, match.version) === 0,
+            )
+          : undefined
       matches.push(
-        contradicted || candidate.csafNotAffectedIncomplete
+        excluded || candidate.csafNotAffectedIncomplete
           ? {
               ...match,
               confidence: 'potential',
-              reason: contradicted
+              reason: excluded
                 ? 'The catalog has conflicting affected and not-affected product evidence.'
                 : 'Some not-affected CSAF products could not be checked.',
             }

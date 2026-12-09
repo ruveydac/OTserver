@@ -59,7 +59,6 @@ const fields = new Set([
   'part_number',
   'order_number',
   'hardware_revision',
-  'device_type',
   'serial_number',
   'firmware_version',
   'software_version',
