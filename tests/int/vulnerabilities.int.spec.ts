@@ -827,6 +827,39 @@ describe('feed parsing', () => {
     ).toMatchObject([{ confidence: 'potential' }])
   })
 
+  it('falls back to an unmatchable literal for malformed or duplicate-bound intdot constraints', () => {
+    const parseRange = (name: string) =>
+      parseCsafDocument({
+        document: { csaf_version: '2.0' },
+        product_tree: {
+          branches: [
+            {
+              category: 'vendor',
+              name: 'Siemens',
+              branches: [
+                {
+                  category: 'product_name',
+                  name: 'SCALANCE X208 firmware',
+                  branches: [
+                    { category: 'product_version_range', name, product: { product_id: 'P1' } },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+        vulnerabilities: [{ cve: 'CVE-2099-0345', product_status: { known_affected: ['P1'] } }],
+      })[0]!
+    // A malformed constraint never becomes a version range.
+    expect(parseRange('vers:intdot/>=3.0|oops').set.affected).toMatchObject([
+      { version: 'vers:intdot/>=3.0|oops' },
+    ])
+    // Two bounds of the same kind cannot describe one range.
+    expect(parseRange('vers:intdot/>=3.0|>=4.0').set.affected).toMatchObject([
+      { version: 'vers:intdot/>=3.0|>=4.0' },
+    ])
+  })
+
   it('does not confirm a CVE when CSAF explicitly excludes the same recorded product version', () => {
     const asset = {
       vendor: 'Rockwell Automation',

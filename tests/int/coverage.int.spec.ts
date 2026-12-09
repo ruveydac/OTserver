@@ -504,6 +504,21 @@ describe('collection safety hooks', () => {
     await expect(
       invoke(deleteRole, { id: '507f1f77bcf86cd799439011', req: roleReq }),
     ).resolves.toBeUndefined()
+    // The reference lock fails closed: no session, an unknown ID, or a role that vanished.
+    const updateOne = roleReq.payload.db.collections['user-roles'].collection.updateOne
+    updateOne.mockResolvedValue({ matchedCount: 0 })
+    await expect(
+      invoke(deleteRole, { id: '507f1f77bcf86cd799439011', req: roleReq }),
+    ).rejects.toThrow('Select an existing role.')
+    await expect(invoke(deleteRole, { id: 'not-a-role-id', req: roleReq })).rejects.toThrow(
+      'Select an existing role.',
+    )
+    await expect(
+      invoke(deleteRole, {
+        id: '507f1f77bcf86cd799439011',
+        req: { ...roleReq, transactionID: 'missing-session' },
+      }),
+    ).rejects.toThrow('database transaction')
   })
 
   it('seeds asset-class rules without migrating legacy asset fields at startup', async () => {

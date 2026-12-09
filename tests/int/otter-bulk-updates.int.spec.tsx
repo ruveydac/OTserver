@@ -247,5 +247,16 @@ describe('Otter bulk updates', () => {
     expect(container.querySelector('[role="status"]')?.textContent).toBe(
       'No updates were queued. Skipped 2 scanners: scannerOne (not available or not accessible); Line scanner (no write access to its site).',
     )
+
+    // A response without a queued list still renders the skip report.
+    mocks.action.mockResolvedValueOnce({
+      skipped: [{ scannerID: 'scannerOne', reason: 'not available or not accessible' }],
+    })
+    await renderFresh()
+    await click('Update selected')
+    await click('Queue updates')
+    expect(container.querySelector('[role="status"]')?.textContent).toBe(
+      'No updates were queued. Skipped 1 scanner: scannerOne (not available or not accessible).',
+    )
   })
 })

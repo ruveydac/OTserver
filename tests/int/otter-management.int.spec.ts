@@ -215,6 +215,8 @@ describe('Otter management controller', () => {
     let userID: string | undefined
     let readerRoleID: string | undefined
     let readerID: string | undefined
+    let noWriteRoleID: string | undefined
+    let noWriteUserID: string | undefined
     let adminID: string | undefined
     let scannerID: string | undefined
     let foreignScannerID: string | undefined
@@ -363,6 +365,20 @@ describe('Otter management controller', () => {
       expect(warn).toHaveBeenCalledWith(
         expect.objectContaining({ event: 'otter.controller-url.invalid' }),
       )
+      // The invalid-configuration warning is reported once per process, not per request.
+      try {
+        await queueOtterUpdates(
+          await request('/otter/v1/updates', { body: {}, token: `JWT ${login.token}` }),
+        )
+      } catch {
+        // The repeat request only proves the warning is not emitted twice.
+      }
+      expect(
+        warn.mock.calls.filter(
+          (call) =>
+            (call[0] as { event?: string } | undefined)?.event === 'otter.controller-url.invalid',
+        ),
+      ).toHaveLength(1)
       warn.mockRestore()
       process.env.OTSERVER_PUBLIC_URL = configuredURL
       process.env.OTSERVER_PUBLIC_URL = 'http://scanner-host.example'
@@ -830,6 +846,73 @@ describe('Otter management controller', () => {
       expect(await activeQueue.json()).toMatchObject({
         queued: [],
         skipped: [{ scannerID: scannerID, reason: 'already has an update queued or in progress' }],
+      })
+      // A scanner without the update capability is skipped before any update is queued.
+      await payload.update({
+        collection: 'otter-scanners',
+        context: { otterScannerUpdate: true },
+        data: { capabilities: ['scan-v2', 'controller-v1'] },
+        id: scannerID!,
+        overrideAccess: true,
+      })
+      const incompatibleQueue = await queueOtterUpdates(
+        await request('/otter/v1/updates', {
+          body: { version: nextVersion, scannerIDs: [scannerID] },
+          token: `JWT ${login.token}`,
+        }),
+      )
+      expect(incompatibleQueue.status).toBe(202)
+      expect(await incompatibleQueue.json()).toMatchObject({
+        queued: [],
+        skipped: [
+          {
+            scannerID: scannerID,
+            reason: 'not enrolled with a compatible update-capable Otter',
+          },
+        ],
+      })
+      await payload.update({
+        collection: 'otter-scanners',
+        context: { otterScannerUpdate: true },
+        data: { capabilities: ['scan-v2', 'controller-v1', 'update-v1'] },
+        id: scannerID!,
+        overrideAccess: true,
+      })
+      // Otter Config access without site write access cannot queue updates for that site.
+      const readOnlyEmail = `otter-readonly-${randomUUID()}@example.test`
+      const readOnlyRole = await payload.create({
+        collection: 'user-roles',
+        data: {
+          name: `Otter read-only ${randomUUID()}`,
+          otterConfig: true,
+          permissions: [{ site: site.id, access: 'read' }],
+        },
+      })
+      noWriteRoleID = readOnlyRole.id
+      const readOnlyUser = await payload.create({
+        collection: 'users',
+        data: {
+          email: readOnlyEmail,
+          name: 'Read-only Otter operator',
+          password,
+          role: readOnlyRole.id,
+        },
+      })
+      noWriteUserID = readOnlyUser.id
+      const readOnlyLogin = await payload.login({
+        collection: 'users',
+        data: { email: readOnlyEmail, password },
+      })
+      const readOnlyQueue = await queueOtterUpdates(
+        await request('/otter/v1/updates', {
+          body: { version: nextVersion, scannerIDs: [scannerID] },
+          token: `JWT ${readOnlyLogin.token}`,
+        }),
+      )
+      expect(readOnlyQueue.status).toBe(202)
+      expect(await readOnlyQueue.json()).toMatchObject({
+        queued: [],
+        skipped: [{ scannerID: scannerID, reason: 'no write access to its site' }],
       })
       const wrongScannerReport = await routeRequest(
         '/otter/v1/updates',
@@ -2705,10 +2788,14 @@ describe('Otter management controller', () => {
           .catch(() => {})
       if (userID) await payload.delete({ collection: 'users', id: userID }).catch(() => {})
       if (readerID) await payload.delete({ collection: 'users', id: readerID }).catch(() => {})
+      if (noWriteUserID)
+        await payload.delete({ collection: 'users', id: noWriteUserID }).catch(() => {})
       if (adminID) await payload.delete({ collection: 'users', id: adminID }).catch(() => {})
       if (roleID) await payload.delete({ collection: 'user-roles', id: roleID }).catch(() => {})
       if (readerRoleID)
         await payload.delete({ collection: 'user-roles', id: readerRoleID }).catch(() => {})
+      if (noWriteRoleID)
+        await payload.delete({ collection: 'user-roles', id: noWriteRoleID }).catch(() => {})
       if (siteID) await payload.delete({ collection: 'sites', id: siteID }).catch(() => {})
       if (otherSiteID)
         await payload.delete({ collection: 'sites', id: otherSiteID }).catch(() => {})
