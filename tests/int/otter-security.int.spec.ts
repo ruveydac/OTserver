@@ -475,6 +475,19 @@ describe('Otter security and scheduling boundaries', () => {
     ).rejects.toMatchObject({ status: 403 })
   })
 
+  it('denies site-document scope for a bare scanner site context outside asset imports', async () => {
+    const req: { context: Record<string, unknown>; user: { id: string } } = {
+      context: { otterScannerSiteID: 'site-1' },
+      user: { id: 'otter:scanner-1' },
+    }
+    expect(await canReadSiteDocuments({ req: req as never })).toBe(false)
+    expect(await canWriteSiteDocuments({ req: req as never })).toBe(false)
+    req.context.assetImport = true
+    expect(await canReadSiteDocuments({ req: req as never })).toEqual({
+      site: { equals: 'site-1' },
+    })
+  })
+
   it('grants shared identity authorization only while processing an exact-site scanner import', async () => {
     const req = {
       user: { id: 'otter:scanner-1', role: null },

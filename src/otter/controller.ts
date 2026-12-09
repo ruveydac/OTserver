@@ -6,6 +6,7 @@ import path from 'node:path'
 import { Readable } from 'node:stream'
 import { getAuthorization, relationshipID } from '../access/authorization'
 import { inTransaction } from '../integrations/payload/transactions'
+import { safeFailure } from '../jobs/errors'
 import { compareOtterVersions, MAX_OTTER_RELEASE_SIZE, OTTER_UPDATE_TARGETS } from './releases'
 import type {
   OtterRelease,
@@ -188,6 +189,8 @@ const body = async (req: PayloadRequest, maxBytes = 32_000) => {
 const isLoopbackURL = (url: URL) =>
   ['http:', 'https:'].includes(url.protocol) && isLoopbackControllerURL(url)
 
+let invalidControllerURLReported = false
+
 const humanOrigin = async (req: PayloadRequest) => {
   const origin = req.headers.get('origin')
   const configured = await configuredControllerURL(req.payload, req)
@@ -199,8 +202,15 @@ const humanOrigin = async (req: PayloadRequest) => {
     try {
       allowedURLs.push(new URL(configured))
       hasConfiguredOrigin = true
-    } catch {
+    } catch (error) {
       // A malformed public URL does not invalidate the request's actual same origin.
+      if (!invalidControllerURLReported) {
+        invalidControllerURLReported = true
+        req.payload.logger.warn({
+          event: 'otter.controller-url.invalid',
+          error: safeFailure(error),
+        })
+      }
     }
   }
 
@@ -388,58 +398,66 @@ const expireRun = async (req: PayloadRequest, run: OtterRun, scanner: OtterScann
 /** Expire abandoned assignments without relying on another scanner poll. */
 export const expireOtterLeases = async (payload: Payload, now = new Date()) => {
   const req = await systemRequest(payload)
-  const stale = await payload.find({
-    collection: 'otter-runs',
-    depth: 0,
-    limit: 100,
-    overrideAccess: true,
-    req,
-    where: {
-      and: [
-        { status: { in: activeRunStatuses } },
-        {
-          or: [
-            { leaseExpiresAt: { less_than_equal: now.toISOString() } },
-            { leaseExpiresAt: { exists: false } },
-          ],
-        },
-      ],
-    },
-  })
-  for (const candidate of stale.docs) {
-    await inTransaction(req, async () => {
-      const run = await payload.findByID({
-        collection: 'otter-runs',
-        depth: 0,
-        id: candidate.id,
-        overrideAccess: true,
-        req,
-      })
-      if (!isActiveRun(run) || !isRunLeaseExpired(run, now)) return
-      const scannerID = relationshipID(run.scanner)
-      if (!scannerID) {
-        await payload.update({
+  // A crash or partition can expire more assignments than one page holds; drain every page.
+  let after: string | undefined
+  for (;;) {
+    const stale = await payload.find({
+      collection: 'otter-runs',
+      depth: 0,
+      limit: 100,
+      overrideAccess: true,
+      req,
+      sort: 'id',
+      where: {
+        and: [
+          ...(after ? [{ id: { greater_than: after } }] : []),
+          { status: { in: activeRunStatuses } },
+          {
+            or: [
+              { leaseExpiresAt: { less_than_equal: now.toISOString() } },
+              { leaseExpiresAt: { exists: false } },
+            ],
+          },
+        ],
+      },
+    })
+    for (const candidate of stale.docs) {
+      await inTransaction(req, async () => {
+        const run = await payload.findByID({
           collection: 'otter-runs',
-          id: run.id,
+          depth: 0,
+          id: candidate.id,
           overrideAccess: true,
           req,
-          data: {
-            status: 'expired',
-            completedAt: now.toISOString(),
-            message: leaseExpiredMessage,
-          },
         })
-        return
-      }
-      const scanner = await payload.findByID({
-        collection: 'otter-scanners',
-        depth: 0,
-        id: String(scannerID),
-        overrideAccess: true,
-        req,
+        if (!isActiveRun(run) || !isRunLeaseExpired(run, now)) return
+        const scannerID = relationshipID(run.scanner)
+        if (!scannerID) {
+          await payload.update({
+            collection: 'otter-runs',
+            id: run.id,
+            overrideAccess: true,
+            req,
+            data: {
+              status: 'expired',
+              completedAt: now.toISOString(),
+              message: leaseExpiredMessage,
+            },
+          })
+          return
+        }
+        const scanner = await payload.findByID({
+          collection: 'otter-scanners',
+          depth: 0,
+          id: String(scannerID),
+          overrideAccess: true,
+          req,
+        })
+        await expireRun(req, run, scanner, now)
       })
-      await expireRun(req, run, scanner, now)
-    })
+    }
+    if (stale.docs.length < 100) break
+    after = stale.docs.at(-1)!.id
   }
 }
 
@@ -807,17 +825,38 @@ export const queueOtterUpdates: Endpoint['handler'] = async (req) => {
     throw new APIError('Select one to 100 unique scanners and an Otter release version.', 400)
 
   const version = data.version.trim()
-  const results = await inTransaction(req, async () => {
+  const auth = await requireHuman(req)
+  const { queued, skipped } = await inTransaction(req, async () => {
     const queued: Array<{ id: string; scannerID: string; name: string }> = []
+    const skipped: Array<{ scannerID: string; name?: string; reason: string }> = []
     for (const id of data.scannerIDs as string[]) {
-      const scanner = await req.payload.findByID({
-        collection: 'otter-scanners',
-        depth: 0,
-        id,
-        overrideAccess: false,
-        req,
-      })
-      await requireHuman(req, scanner.site, true)
+      const found = await req.payload
+        .findByID({
+          collection: 'otter-scanners',
+          depth: 0,
+          id,
+          overrideAccess: false,
+          req,
+        })
+        .catch((error: unknown) => {
+          // Inaccessible scanners must look identical to missing ones.
+          if (error instanceof APIError && error.status === 404) return null
+          throw error
+        })
+      if (!found) {
+        skipped.push({ scannerID: id, reason: 'not available or not accessible' })
+        continue
+      }
+      const scanner = found
+      const skip = (reason: string) =>
+        skipped.push({ scannerID: String(scanner.id), name: scanner.name, reason })
+      if (
+        !auth.isAdmin &&
+        !auth.writableSiteIDs.includes(String(relationshipID(scanner.site) ?? ''))
+      ) {
+        skip('no write access to its site')
+        continue
+      }
       const releases = await req.payload.find({
         collection: 'otter-releases',
         depth: 0,
@@ -832,26 +871,26 @@ export const queueOtterUpdates: Endpoint['handler'] = async (req) => {
         },
       })
       const release = releases.docs[0]
-      if (!release)
-        throw new APIError(
-          `${scanner.name} has no signed executable for version ${version} and its platform.`,
-          409,
-        )
+      if (!release) {
+        skip(`no signed executable for version ${version} and its platform`)
+        continue
+      }
       if (
         !scanner.enabled ||
         !scanner.enrolledAt ||
         !Array.isArray(scanner.capabilities) ||
         !scanner.capabilities.includes('update-v1')
-      )
-        throw new APIError(
-          `${scanner.name} is not enrolled with a compatible update-capable Otter.`,
-          409,
-        )
+      ) {
+        skip('not enrolled with a compatible update-capable Otter')
+        continue
+      }
       if (
         typeof scanner.version !== 'string' ||
         compareOtterVersions(version, scanner.version) <= 0
-      )
-        throw new APIError(`${scanner.name} is already running this version or a newer one.`, 409)
+      ) {
+        skip('already running this version or a newer one')
+        continue
+      }
 
       const existing = await req.payload.find({
         collection: 'otter-updates',
@@ -863,8 +902,10 @@ export const queueOtterUpdates: Endpoint['handler'] = async (req) => {
           and: [{ scanner: { equals: scanner.id } }, { status: { in: [...activeUpdateStatuses] } }],
         },
       })
-      if (existing.docs.length)
-        throw new APIError(`${scanner.name} already has an update queued or in progress.`, 409)
+      if (existing.docs.length) {
+        skip('already has an update queued or in progress')
+        continue
+      }
 
       const update = await req.payload.create({
         collection: 'otter-updates',
@@ -894,9 +935,9 @@ export const queueOtterUpdates: Endpoint['handler'] = async (req) => {
       })
       queued.push({ id: String(update.id), scannerID: String(scanner.id), name: scanner.name })
     }
-    return queued
+    return { queued, skipped }
   })
-  return json({ queued: results }, 202)
+  return json({ queued, skipped }, 202)
 }
 
 const setUpdateStatus = async (

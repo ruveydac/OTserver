@@ -83,4 +83,45 @@ describe('virtual inventory references', () => {
       await payload.delete({ collection: 'sites', id: baseSite.id }).catch(() => {})
     }
   })
+
+  it('serializes role assignment with role deletion', async () => {
+    const baseRole = await payload.create({
+      collection: 'user-roles',
+      data: { name: `Base role ${randomUUID()}` },
+    })
+    const target = await payload.create({
+      collection: 'user-roles',
+      data: { name: `Target role ${randomUUID()}` },
+    })
+    const user = await payload.create({
+      collection: 'users',
+      data: {
+        email: `race-${randomUUID()}@example.test`,
+        password: randomUUID(),
+        role: baseRole.id,
+      },
+    })
+    try {
+      const [written, deleted] = await Promise.allSettled([
+        payload.update({ collection: 'users', id: user.id, data: { role: target.id } }),
+        payload.delete({ collection: 'user-roles', id: target.id }),
+      ])
+      expect(
+        [written.status, deleted.status].filter((status) => status === 'fulfilled'),
+      ).toHaveLength(1)
+      if (written.status === 'fulfilled')
+        expect(
+          await payload.findByID({
+            collection: 'user-roles',
+            id: target.id,
+            depth: 0,
+            disableErrors: true,
+          }),
+        ).toBeTruthy()
+    } finally {
+      await payload.delete({ collection: 'users', id: user.id }).catch(() => {})
+      await payload.delete({ collection: 'user-roles', id: target.id }).catch(() => {})
+      await payload.delete({ collection: 'user-roles', id: baseRole.id }).catch(() => {})
+    }
+  })
 })

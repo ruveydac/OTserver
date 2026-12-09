@@ -422,7 +422,12 @@ export const performIdentityAction = async (
             asset: id,
             macAddress: endpoint.macAddress,
             interfaceKey: endpoint.interfaceKey,
+            // Carry observed evidence to the destination; the projection
+            // rebuilds the asset's address fields from these endpoints.
+            addresses: endpoint.addresses,
+            vlans: endpoint.vlans,
             firstSeen: at,
+            lastSeen: endpoint.lastSeen,
             reachability: 'unknown',
             source: 'site-transfer',
           },

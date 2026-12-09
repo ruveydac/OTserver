@@ -1,5 +1,7 @@
 import { APIError, type PayloadRequest } from 'payload'
 
+import { safeFailure } from '../../jobs/errors'
+
 export const requireTransaction = async (req: PayloadRequest) => {
   if (!(await req.transactionID))
     throw new APIError(
@@ -36,7 +38,15 @@ export const inTransaction = async <T>(req: PayloadRequest, work: () => Promise<
     return result
   } catch (error) {
     if (!existing && req.transactionID)
-      await req.payload.db.rollbackTransaction((await req.transactionID)!)
+      try {
+        await req.payload.db.rollbackTransaction((await req.transactionID)!)
+      } catch (rollbackError) {
+        // A failed rollback must not hide the original failure from the caller.
+        req.payload.logger.error({
+          event: 'transaction.rollback-failed',
+          error: safeFailure(rollbackError),
+        })
+      }
     throw error
   } finally {
     if (!existing) {

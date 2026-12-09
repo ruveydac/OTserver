@@ -216,5 +216,36 @@ describe('Otter bulk updates', () => {
     expect(container.querySelector('[role="status"]')?.textContent).toBe(
       'Update queued for 2 scanners.',
     )
+
+    mocks.action.mockResolvedValueOnce({
+      queued: [{ id: 'scannerOne' }],
+      skipped: [
+        {
+          scannerID: 'scannerTwo',
+          name: 'Line scanner',
+          reason: 'already has an update queued or in progress',
+        },
+      ],
+    })
+    await renderFresh()
+    await click('Update selected')
+    await click('Queue updates')
+    expect(container.querySelector('[role="status"]')?.textContent).toBe(
+      'Update queued for 1 scanner. Skipped 1 scanner: Line scanner (already has an update queued or in progress).',
+    )
+
+    mocks.action.mockResolvedValueOnce({
+      queued: [],
+      skipped: [
+        { scannerID: 'scannerOne', reason: 'not available or not accessible' },
+        { scannerID: 'scannerTwo', name: 'Line scanner', reason: 'no write access to its site' },
+      ],
+    })
+    await renderFresh()
+    await click('Update selected')
+    await click('Queue updates')
+    expect(container.querySelector('[role="status"]')?.textContent).toBe(
+      'No updates were queued. Skipped 2 scanners: scannerOne (not available or not accessible); Line scanner (no write access to its site).',
+    )
   })
 })

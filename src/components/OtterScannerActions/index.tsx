@@ -68,7 +68,9 @@ export default function OtterScannerActions() {
         openModal('otter-reenrollment-token')
       } else if (path.endsWith('/updates')) {
         setMessage(
-          `Update queued for ${result.queued.length} scanner${result.queued.length === 1 ? '' : 's'}.`,
+          result.queued.length
+            ? `Update queued for ${result.queued.length} scanner${result.queued.length === 1 ? '' : 's'}.`
+            : `Update not queued: ${result.skipped?.[0]?.reason ?? 'the scanner was skipped'}.`,
         )
       } else
         setMessage(

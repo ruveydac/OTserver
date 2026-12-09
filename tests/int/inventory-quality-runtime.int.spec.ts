@@ -100,4 +100,27 @@ describe('inventory quality pagination', () => {
       percentage: null,
     })
   })
+
+  it('caches the summary per user and expires it', async () => {
+    vi.useFakeTimers()
+    try {
+      const payload = { find: vi.fn(async () => ({ docs: [] })) }
+      const user = { id: 'summary-cache-user' } as never
+      await inventoryQualitySummary({ payload: payload as never, user })
+      const scans = payload.find.mock.calls.length
+      expect(scans).toBeGreaterThan(0)
+      await inventoryQualitySummary({ payload: payload as never, user })
+      expect(payload.find.mock.calls.length).toBe(scans)
+      await inventoryQualitySummary({
+        payload: payload as never,
+        user: { id: 'summary-cache-other' } as never,
+      })
+      expect(payload.find.mock.calls.length).toBeGreaterThan(scans)
+      vi.advanceTimersByTime(60_001)
+      await inventoryQualitySummary({ payload: payload as never, user })
+      expect(payload.find.mock.calls.length).toBeGreaterThan(scans * 2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

@@ -1058,6 +1058,57 @@ describe('device identity', () => {
     )
   })
 
+  it('transfers carry endpoint addresses, VLANs, and last observation to the destination', async () => {
+    const siteID = await site(),
+      destination = await site()
+    const device = await asset(siteID, { macAddress: mac(), ipAddress: '192.0.2.70' })
+    const endpoint = (
+      await payload.find({
+        collection: 'network-endpoints',
+        depth: 0,
+        where: { asset: { equals: device.id } },
+      })
+    ).docs[0]
+    await payload.update({
+      collection: 'network-endpoints',
+      id: endpoint.id,
+      user,
+      overrideAccess: false,
+      data: {
+        addresses: [
+          { address: '192.0.2.70', networkMask: '255.255.255.0', gatewayAddress: '192.0.2.1' },
+        ],
+        vlans: [{ idNumber: 10 }],
+        lastSeen: '2026-11-01T00:00:00Z',
+      },
+    })
+    await action(device.id, { action: 'transfer', site: destination })
+    const transferred = await payload.findByID({ collection: 'assets', id: device.id })
+    expect(idOf(transferred.site)).toBe(destination)
+    expect(transferred).toMatchObject({
+      macAddress: device.macAddress,
+      ipAddress: '192.0.2.70',
+      networkMask: '255.255.255.0',
+      gatewayAddress: '192.0.2.1',
+    })
+    const replacement = (
+      await payload.find({
+        collection: 'network-endpoints',
+        depth: 0,
+        where: { and: [{ asset: { equals: device.id } }, { site: { equals: destination } }] },
+      })
+    ).docs
+    expect(replacement).toHaveLength(1)
+    expect(replacement[0]).toMatchObject({
+      addresses: [
+        { address: '192.0.2.70', networkMask: '255.255.255.0', gatewayAddress: '192.0.2.1' },
+      ],
+      vlans: [{ idNumber: 10 }],
+      lastSeen: '2026-11-01T00:00:00.000Z',
+      source: 'site-transfer',
+    })
+  })
+
   it('protects restricted-site identities and requires both-site write permission for transfers', async () => {
     const first = await site(),
       second = await site()

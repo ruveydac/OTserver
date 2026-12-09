@@ -7,9 +7,40 @@ import {
   type PayloadRequest,
 } from 'payload'
 
-import { adminOnly, canReadInitialAdminRole, hideFromNonAdmins } from '../access/authorization'
+import {
+  adminOnly,
+  canReadInitialAdminRole,
+  hideFromNonAdmins,
+  relationshipID,
+} from '../access/authorization'
+import { mongoSession } from '../integrations/payload/mongo'
 
 const ADMIN_ROLE_NAME = 'Admin'
+
+const lockUserRole = async (id: number | string, req: PayloadRequest) => {
+  const session = await mongoSession(req)
+  if (!session) throw new APIError('Role changes require a database transaction.', 503)
+  const ObjectId = req.payload.db.connection.base.Types.ObjectId
+  if (!ObjectId.isValid(String(id))) throw new APIError('Select an existing role.', 400)
+  // Serialize new assignments with deletion; the collection mutation supplies the audit.
+  const result = await req.payload.db.collections['user-roles'].collection.updateOne(
+    { _id: new ObjectId(String(id)) },
+    { $inc: { referenceRevision: 1 } },
+    { session },
+  )
+  if (!result.matchedCount) throw new APIError('Select an existing role.', 400)
+}
+
+export const enforceUserRoleReference: CollectionBeforeChangeHook = async ({
+  data,
+  originalDoc,
+  req,
+}) => {
+  const id = relationshipID(data.role)
+  if (!id || String(id) === String(relationshipID(originalDoc?.role))) return data
+  await lockUserRole(id, req)
+  return data
+}
 
 const protectAdminRole: CollectionBeforeChangeHook = ({ context, data, originalDoc }) => {
   if (context.ensureAdminRole || originalDoc?.isAdmin) {
@@ -27,6 +58,7 @@ const preventDeletingAdminOrUsedRole: CollectionBeforeDeleteHook = async ({ id, 
     req,
   })
   if (role.isAdmin) throw new APIError('The Admin role cannot be deleted.', 400)
+  await lockUserRole(id, req)
 
   const users = await req.payload.count({
     collection: 'users',
@@ -157,6 +189,13 @@ export const UserRoles: CollectionConfig = {
         },
       ],
       labels: { plural: 'Site permissions', singular: 'Site permission' },
+    },
+    {
+      name: 'referenceRevision',
+      type: 'number',
+      defaultValue: 0,
+      admin: { hidden: true },
+      access: { create: () => false, read: () => false, update: () => false },
     },
   ],
   hooks: {

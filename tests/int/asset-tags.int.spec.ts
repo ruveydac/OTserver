@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto'
+
 import config from '@/payload.config'
 import {
   createLocalReq,
@@ -214,6 +216,34 @@ describe('asset tags', () => {
     await initializeAssetTags({ find, create } as never)
     expect(find).toHaveBeenCalledTimes(8)
     expect(create).not.toHaveBeenCalled()
+  })
+
+  it('returns the complete manual-tag list for the asset dropdown', async () => {
+    // The dropdown must not truncate: an unbounded query has to return every manual tag.
+    const { ObjectId } = payload.db.connection.base.Types
+    const ids = Array.from({ length: 1005 }, () => new ObjectId())
+    const docs = ids.map((id, index) => ({
+      _id: id,
+      color: '#555555',
+      manual: true,
+      name: `Dropdown ${randomUUID()} ${index}`,
+    }))
+    await payload.db.collections.tags.insertMany(docs)
+    try {
+      const result = await payload.find({
+        collection: 'tags',
+        depth: 1,
+        limit: 0,
+        pagination: false,
+        select: { color: true, group: true, name: true },
+        sort: 'name',
+        where: { manual: { equals: true } },
+      })
+      const found = new Set(result.docs.map((doc) => String(doc.id)))
+      expect(ids.filter((id) => found.has(String(id)))).toHaveLength(1005)
+    } finally {
+      await payload.db.collections.tags.deleteMany({ _id: { $in: ids } })
+    }
   })
 
   it('assigns cached manual, custom-field, and connected-catalog rule matches', async () => {

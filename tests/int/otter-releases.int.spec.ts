@@ -677,6 +677,19 @@ describe('GitHub Otter release imports', () => {
       status: 200,
       headers: new Headers(),
       body: (async function* () {
+        yield Uint8Array.from([1, 2, 3])
+      })(),
+    } as unknown as Response)
+    await expect(executeOtterReleaseSync(payload, { submittedBy: admin.id })).rejects.toThrow(
+      'does not match its metadata',
+    )
+
+    remote.fetch.mockResolvedValueOnce(new Response(JSON.stringify(remote.metadata)))
+    remote.fetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: new Headers(),
+      body: (async function* () {
         throw new Error('stream interrupted')
       })(),
     } as unknown as Response)

@@ -478,20 +478,32 @@ describe('collection safety hooks', () => {
 
     const deleteRole = UserRoles.hooks?.beforeDelete?.[0]
     const roleReq = {
+      transactionID: 'test',
       payload: {
         count: vi.fn().mockResolvedValue({ totalDocs: 1 }),
         findByID: vi.fn().mockResolvedValue({ isAdmin: true }),
+        db: {
+          connection: { base: { Types: { ObjectId: TestObjectId } } },
+          sessions: { test: {} },
+          collections: {
+            'user-roles': {
+              collection: { updateOne: vi.fn().mockResolvedValue({ matchedCount: 1 }) },
+            },
+          },
+        },
       },
     }
     await expect(invoke(deleteRole, { id: 'admin-role', req: roleReq })).rejects.toThrow(
       'Admin role cannot be deleted',
     )
     roleReq.payload.findByID.mockResolvedValue({ isAdmin: false })
-    await expect(invoke(deleteRole, { id: 'role-1', req: roleReq })).rejects.toThrow(
-      'Assign affected users',
-    )
+    await expect(
+      invoke(deleteRole, { id: '507f1f77bcf86cd799439011', req: roleReq }),
+    ).rejects.toThrow('Assign affected users')
     roleReq.payload.count.mockResolvedValue({ totalDocs: 0 })
-    await expect(invoke(deleteRole, { id: 'role-1', req: roleReq })).resolves.toBeUndefined()
+    await expect(
+      invoke(deleteRole, { id: '507f1f77bcf86cd799439011', req: roleReq }),
+    ).resolves.toBeUndefined()
   })
 
   it('seeds asset-class rules without migrating legacy asset fields at startup', async () => {

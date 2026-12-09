@@ -67,10 +67,24 @@ export default function OtterBulkUpdates() {
     setError('')
     setMessage('')
     try {
-      const result = await otterAction(`${api}/otter/v1/updates`, { version, scannerIDs })
-      setMessage(
-        `Update queued for ${result.queued.length} scanner${result.queued.length === 1 ? '' : 's'}.`,
-      )
+      const result = (await otterAction(`${api}/otter/v1/updates`, { version, scannerIDs })) as {
+        queued?: Array<{ id: string }>
+        skipped?: Array<{ scannerID: string; name?: string; reason: string }>
+      }
+      const queued = result.queued?.length ?? 0
+      const skipped = result.skipped ?? []
+      const parts = [
+        queued
+          ? `Update queued for ${queued} scanner${queued === 1 ? '' : 's'}.`
+          : 'No updates were queued.',
+      ]
+      if (skipped.length)
+        parts.push(
+          `Skipped ${skipped.length} scanner${skipped.length === 1 ? '' : 's'}: ${skipped
+            .map(({ name, scannerID, reason }) => `${name ?? scannerID} (${reason})`)
+            .join('; ')}.`,
+        )
+      setMessage(parts.join(' '))
       router.refresh()
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Could not queue the update.')
