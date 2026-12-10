@@ -45,6 +45,7 @@ import {
   IdentityCases,
 } from './collections/Identity'
 import {
+  OtterPassiveFacts,
   OtterProfiles,
   OtterReleases,
   OtterRuns,
@@ -405,6 +406,7 @@ export default buildConfig({
     OtterProfiles,
     OtterSchedules,
     OtterRuns,
+    OtterPassiveFacts,
     UserRoles,
     Users,
     AssetObservations,

@@ -11,6 +11,7 @@ import { executeScheduledVulnerabilityFeedSync } from '../vulnerabilities/feeds'
 import { feedSources } from '../vulnerabilities/sources'
 import { activeCatalog } from '../metadata/runtime'
 import { executeOtterReleaseSync, OTTER_RELEASE_SYNC_TASK } from '../otter/releaseSync'
+import { executePassiveStatus, PASSIVE_JOB_TASK, type PassiveJobInput } from '../otter/passive'
 import { executeMetadataSync, METADATA_SYNC_TASK } from '../metadata/sync'
 
 export const jobs: JobsConfig = {
@@ -143,6 +144,33 @@ export const jobs: JobsConfig = {
         } catch (error) {
           if ((error as { status?: number }).status === 400)
             throw new JobCancelledError((error as Error).message)
+          throw error
+        }
+        return { output: {} }
+      },
+    },
+    {
+      slug: PASSIVE_JOB_TASK,
+      retries: { attempts: 2, backoff: { type: 'exponential', delay: 5000 } },
+      inputSchema: [
+        { name: 'version', type: 'number', required: true },
+        { name: 'scannerID', type: 'text', required: true },
+        { name: 'batchID', type: 'text', required: true },
+        { name: 'digest', type: 'text', required: true },
+        { name: 'batch', type: 'json', required: true },
+      ],
+      handler: async ({ input, req }) => {
+        if (input.version !== 1 || currentWorker()?.queue !== 'imports')
+          throw new JobCancelledError('Unsupported worker input or execution context.')
+        try {
+          await executePassiveStatus(req.payload, input as unknown as PassiveJobInput)
+        } catch (error) {
+          if (transientFailure(error)) throw error
+          const status = (error as { status?: number }).status
+          if (status === 400 || status === 403 || status === 409)
+            throw new JobCancelledError(
+              error instanceof APIError ? error.message : safeFailure(error),
+            )
           throw error
         }
         return { output: {} }

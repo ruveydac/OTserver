@@ -111,6 +111,9 @@ const configKeys = new Set([
   'targets',
   'interface',
   'sourceMac',
+  'passiveEnabled',
+  'passiveIdle',
+  'reportMinutes',
   'noProtocols',
   'noArp',
   'noProfinet',
@@ -193,6 +196,21 @@ export const validateOtterConfiguration = (input: unknown) => {
       !/^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(config.sourceMac))
   )
     throw new APIError('The source MAC address is invalid.', 400)
+
+  for (const key of ['passiveEnabled', 'passiveIdle'] as const) {
+    if (config[key] !== undefined && typeof config[key] !== 'boolean')
+      throw new APIError(`${key} must be a boolean.`, 400)
+  }
+  if (
+    config.reportMinutes !== undefined &&
+    (!Number.isInteger(config.reportMinutes) ||
+      (config.reportMinutes as number) < 1 ||
+      (config.reportMinutes as number) > 1440)
+  )
+    throw new APIError(
+      'The report interval must be a whole number of minutes from 1 to 1,440.',
+      400,
+    )
 
   for (const [key, value] of Object.entries(config)) {
     if (key.startsWith('no') || key === 'disablePnEpm' || key === 'allowDcpSource') {

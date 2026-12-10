@@ -174,6 +174,34 @@ const validateProfile: CollectionBeforeChangeHook = async ({
   const configuration = Object.hasOwn(data, 'configuration')
     ? data.configuration
     : originalDoc?.configuration
+  const passiveOptions =
+    configuration && typeof configuration === 'object' && !Array.isArray(configuration)
+      ? (configuration as Record<string, unknown>)
+      : {}
+  const passiveIdle = passiveOptions.passiveIdle === true
+  const passiveEnabled = passiveOptions.passiveEnabled === true
+  if (passiveIdle && passiveEnabled) {
+    const designated = await req.payload.count({
+      collection: 'otter-profiles',
+      overrideAccess: true,
+      req,
+      where: {
+        and: [
+          { scanner: { equals: scannerID } },
+          { site: { equals: siteID } },
+          { 'configuration.passiveEnabled': { equals: true } },
+          { 'configuration.passiveIdle': { equals: true } },
+          ...(originalDoc?.id ? [{ id: { not_equals: originalDoc.id } }] : []),
+        ],
+      },
+    })
+    if (designated.totalDocs > 0)
+      throw new APIError(
+        'Only one passive-enabled configuration per scanner and site may be designated for passive capture.',
+        409,
+      )
+  }
+
   const normalizedConfiguration =
     configuration && typeof configuration === 'object' && !Array.isArray(configuration)
       ? { ...configuration }
@@ -327,6 +355,7 @@ export const OtterScanners: CollectionConfig = {
       'version',
       'osVersion',
       'currentUpdate',
+      'passiveStatus',
       'lastSeenAt',
     ],
     description: 'Enrolled Otter scanner agents and their bound sites.',
@@ -361,6 +390,27 @@ export const OtterScanners: CollectionConfig = {
     },
     { name: 'enrolledAt', type: 'date', access: serverReadOnly, admin: { readOnly: true } },
     { name: 'lastSeenAt', type: 'date', access: serverReadOnly, admin: { readOnly: true } },
+    {
+      name: 'passiveStatus',
+      type: 'select',
+      access: serverReadOnly,
+      admin: { readOnly: true },
+      options: [
+        { label: 'Disabled', value: 'disabled' },
+        { label: 'Listening', value: 'listening' },
+        { label: 'Partial coverage', value: 'partial' },
+        { label: 'Capture unavailable', value: 'captureUnavailable' },
+        { label: 'Adapter unavailable', value: 'adapterUnavailable' },
+        { label: 'Policy rejected', value: 'policyRejected' },
+      ],
+    },
+    {
+      name: 'passiveDropped',
+      type: 'number',
+      access: serverReadOnly,
+      admin: { readOnly: true },
+      label: 'Passive observations dropped',
+    },
     { name: 'version', type: 'text', access: serverReadOnly, admin: { readOnly: true } },
     {
       name: 'osVersion',
@@ -412,6 +462,20 @@ export const OtterScanners: CollectionConfig = {
     { name: 'enrollmentExpiresAt', type: 'date', access: internal, admin: { hidden: true } },
     { name: 'credentialHash', type: 'text', access: internal, admin: { hidden: true } },
     { name: 'credentialExpiresAt', type: 'date', access: internal, admin: { hidden: true } },
+    { name: 'passiveBatchId', type: 'text', access: internal, admin: { hidden: true } },
+    { name: 'passiveBatchDigest', type: 'text', access: internal, admin: { hidden: true } },
+    { name: 'passiveBatchReceivedAt', type: 'date', access: internal, admin: { hidden: true } },
+    { name: 'passiveAppliedAt', type: 'date', access: internal, admin: { hidden: true } },
+    {
+      name: 'passiveUnresolved',
+      type: 'json',
+      access: serverReadOnly,
+      admin: {
+        description:
+          'Senders and segments seen in passive reports that do not resolve to a known asset.',
+        readOnly: true,
+      },
+    },
   ],
   indexes: [{ fields: ['site', 'enabled'] }],
   hooks: {
@@ -582,6 +646,36 @@ export const OtterProfiles: CollectionConfig = {
           admin: {
             description:
               'Optional expected sender MAC. Otter refreshes and uses the selected adapter’s actual MAC at scan start.',
+          },
+        },
+        {
+          name: 'passiveEnabled',
+          type: 'checkbox',
+          defaultValue: true,
+          label: 'Passive discovery',
+          admin: {
+            description:
+              'Permit idle passive capture between managed scans when this configuration is the scanner’s active passive policy.',
+          },
+        },
+        {
+          name: 'reportMinutes',
+          type: 'number',
+          defaultValue: 60,
+          min: 1,
+          max: 1440,
+          label: 'Report interval (minutes)',
+          admin: {
+            description: 'Minutes between passive status reports while idle, from 1 to 1,440.',
+          },
+        },
+        {
+          name: 'passiveIdle',
+          type: 'checkbox',
+          label: 'Designate for passive capture',
+          admin: {
+            description:
+              'Resolve this configuration for idle passive capture when several passive-enabled configurations share the scanner and site.',
           },
         },
         {
@@ -957,6 +1051,64 @@ export const OtterRuns: CollectionConfig = {
     },
   ],
   indexes: [{ fields: ['scanner', 'status', 'createdAt'] }],
+  lockDocuments: false,
+}
+
+export const OtterPassiveFacts: CollectionConfig = {
+  slug: 'otter-passive-facts',
+  labels: { singular: 'Otter passive fact', plural: 'Otter passive facts' },
+  access: { create: () => false, delete: () => false, read: canReadOtter, update: () => false },
+  admin: {
+    description: 'Port and advertisement evidence captured between managed scans.',
+    group: 'Otter',
+    hidden: true,
+    useAsTitle: 'senderMac',
+  },
+  fields: [
+    {
+      name: 'site',
+      type: 'relationship',
+      relationTo: 'sites',
+      required: true,
+      index: true,
+      maxDepth: 0,
+    },
+    {
+      name: 'scanner',
+      type: 'relationship',
+      relationTo: 'otter-scanners',
+      required: true,
+      index: true,
+      maxDepth: 0,
+    },
+    {
+      name: 'configuration',
+      type: 'relationship',
+      relationTo: 'otter-profiles',
+      maxDepth: 0,
+    },
+    { name: 'senderMac', type: 'text', required: true },
+    { name: 'segment', type: 'text', required: true },
+    { name: 'interface', type: 'text' },
+    {
+      name: 'protocol',
+      type: 'select',
+      options: ['lldp', 'cdp', 'profinet-dcp'],
+      required: true,
+    },
+    { name: 'chassisId', type: 'text' },
+    { name: 'portId', type: 'text' },
+    {
+      name: 'facts',
+      type: 'json',
+      admin: { description: 'Protocol-reported attributes retained as opaque evidence.' },
+    },
+    { name: 'withdrawn', type: 'checkbox', defaultValue: false },
+    { name: 'firstSeen', type: 'date' },
+    { name: 'lastSeen', type: 'date' },
+    { name: 'factKey', type: 'text', access: internal, admin: { hidden: true } },
+  ],
+  indexes: [{ fields: ['scanner', 'lastSeen'] }, { fields: ['factKey'], unique: true }],
   lockDocuments: false,
 }
 

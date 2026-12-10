@@ -36,6 +36,8 @@ change over time. Add assets manually or import discovery results from
 - Combine discovery results while preserving manual edits and the source of each value.
 - Search and filter assets, inspect topology, and review an immutable change history.
 - Enroll Otter scanners, configure discovery, schedule scans, and review results centrally.
+- Listen for bounded, receive-only Otter observations between managed scans and apply them as
+  audited inventory evidence.
 - Find and review potential vulnerability matches using recorded device metadata and local catalogs.
   Confirm, dismiss, resolve, and reopen findings without probing devices; changed matching criteria
   flag confirmed findings for review.
@@ -179,12 +181,6 @@ from the upgraded source checkout. It disables IO-Link and CDP in saved configur
 setting for them. To opt in, clear the corresponding **Disable** checkbox under **Discovery and
 protocols**. Managed configurations that disable IO-Link require Otter 0.18.0 or newer; disabling CDP
 requires Otter 0.17.0 or newer.
-
-For existing vulnerability catalogs, back up the database and uploads and run `pnpm migrate`
-before relying on the **Potential vulnerability matches** column. The
-`20261207_120000_pending_vulnerability_review_counts` migration recalculates it for existing
-assets so unreviewed open findings also appear there. Keep workers stopped until migration
-finishes.
 
 ## Development and technical guidance
 
