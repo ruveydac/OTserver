@@ -281,13 +281,23 @@ describe('OTserver Otter importer', () => {
     })
   })
 
-  it('checks shared fixtures against the canonical schema with format validation', async () => {
+  it('checks shared scan and passive status fixtures against their canonical schemas', async () => {
     const contractFile = (name: string) =>
       readFile(new URL(`../../otserver-otter/contracts/${name}`, import.meta.url), 'utf8')
-    const [schemaJSON, validJSON, invalidJSON] = await Promise.all([
+    const [
+      schemaJSON,
+      validJSON,
+      invalidJSON,
+      passiveSchemaJSON,
+      passiveValidJSON,
+      passiveInvalidJSON,
+    ] = await Promise.all([
       contractFile('otserver-scan-v2.schema.json'),
       contractFile('otserver-scan-v2-valid.json'),
       contractFile('otserver-scan-v2-invalid.json'),
+      contractFile('otserver-passive-status-v1.schema.json'),
+      contractFile('otserver-passive-status-v1.valid.json'),
+      contractFile('otserver-passive-status-v1.invalid.json'),
     ])
     const ajv = new Ajv2020({
       allErrors: true,
@@ -297,11 +307,14 @@ describe('OTserver Otter importer', () => {
     })
     addFormats(ajv)
     const validate = ajv.compile(JSON.parse(schemaJSON))
+    const validatePassive = ajv.compile(JSON.parse(passiveSchemaJSON))
     const valid = JSON.parse(validJSON)
     const invalid = JSON.parse(invalidJSON)
 
     expect(validate(valid)).toBe(true)
     expect(validate(invalid)).toBe(false)
+    expect(validatePassive(JSON.parse(passiveValidJSON))).toBe(true)
+    expect(validatePassive(JSON.parse(passiveInvalidJSON))).toBe(false)
     expect(
       validate.errors?.some(
         ({ instancePath, keyword }) => instancePath === '/scan/id' && keyword === 'format',

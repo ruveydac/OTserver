@@ -11,9 +11,13 @@ let payload: Payload
 const otterProtocolDefaults = migrations.find(
   ({ name }) => name === '20261121_150000_otter_protocol_defaults',
 )!
+const otterPassiveDefaults = migrations.find(
+  ({ name }) => name === '20261210_120000_otter_passive_defaults',
+)!
 const legacyMigrations = migrations.filter(
   (migration) =>
     migration !== otterProtocolDefaults &&
+    migration !== otterPassiveDefaults &&
     migration.name !== '20261206_120000_vulnerability_applicability' &&
     migration.name !== '20261206_180000_potential_vulnerability_count' &&
     migration.name !== '20261206_200000_csaf_all_versions',
@@ -295,6 +299,102 @@ describe('Otter protocol defaults migration', () => {
     } finally {
       await profiles.deleteMany({ _id: { $in: ids } })
       await payload.delete({ collection: 'users', id: admin.id })
+      await payload.delete({ collection: 'otter-scanners', id: scanner.id })
+      await payload.delete({ collection: 'sites', id: site.id })
+    }
+  })
+})
+
+describe('Otter passive defaults migration', () => {
+  it('disables only missing passive choices and audits the nested configuration field', async () => {
+    const site = await payload.create({
+      collection: 'sites',
+      data: { name: `Otter passive migration ${randomUUID()}`, type: await siteTypeID(payload) },
+    })
+    const scanner = await payload.create({
+      collection: 'otter-scanners',
+      data: { name: 'Otter passive migration', site: site.id },
+    })
+    const profiles = payload.db.collections['otter-profiles'].collection
+    const ObjectId = payload.db.connection.base.Types.ObjectId
+    const legacy = await profiles.insertOne({
+      configuration: { targets: ['192.0.2.1'], reportMinutes: 45 },
+      name: 'Legacy passive configuration',
+      scanner: new ObjectId(scanner.id),
+      site: new ObjectId(site.id),
+    })
+    const explicitFalse = await profiles.insertOne({
+      configuration: { passiveEnabled: false, reportMinutes: 30, targets: ['192.0.2.2'] },
+      name: 'Explicitly disabled passive configuration',
+      scanner: new ObjectId(scanner.id),
+      site: new ObjectId(site.id),
+    })
+    const explicitTrue = await profiles.insertOne({
+      configuration: { passiveEnabled: true, reportMinutes: 15, targets: ['192.0.2.3'] },
+      name: 'Explicitly enabled passive configuration',
+      scanner: new ObjectId(scanner.id),
+      site: new ObjectId(site.id),
+    })
+    const explicitNull = await profiles.insertOne({
+      configuration: { passiveEnabled: null, reportMinutes: 10, targets: ['192.0.2.4'] },
+      name: 'Unset passive configuration',
+      scanner: new ObjectId(scanner.id),
+      site: new ObjectId(site.id),
+    })
+    const ids = [
+      legacy.insertedId,
+      explicitFalse.insertedId,
+      explicitTrue.insertedId,
+      explicitNull.insertedId,
+    ]
+
+    try {
+      await otterPassiveDefaults.up({
+        payload,
+        req: await createLocalReq({}, payload),
+        session: undefined,
+      } as never)
+
+      expect(await profiles.findOne({ _id: legacy.insertedId })).toMatchObject({
+        configuration: { passiveEnabled: false, reportMinutes: 45, targets: ['192.0.2.1'] },
+      })
+      expect(await profiles.findOne({ _id: explicitFalse.insertedId })).toMatchObject({
+        configuration: { passiveEnabled: false, reportMinutes: 30 },
+      })
+      expect(await profiles.findOne({ _id: explicitTrue.insertedId })).toMatchObject({
+        configuration: { passiveEnabled: true, reportMinutes: 15 },
+      })
+      expect(await profiles.findOne({ _id: explicitNull.insertedId })).toMatchObject({
+        configuration: { passiveEnabled: false, reportMinutes: 10 },
+      })
+      const audit = await payload.find({
+        collection: 'audit-logs',
+        depth: 0,
+        where: {
+          and: [{ targetCollection: { equals: 'otter-profiles' } }, { site: { equals: site.id } }],
+        },
+      })
+      expect(audit.totalDocs).toBe(2)
+      expect(audit.docs).toContainEqual(
+        expect.objectContaining({
+          actorName: 'Versioned migration',
+          documentID: String(legacy.insertedId),
+          changes: { configuration: { before: {}, after: { passiveEnabled: false } } },
+        }),
+      )
+      expect(audit.docs).toContainEqual(
+        expect.objectContaining({
+          documentID: String(explicitNull.insertedId),
+          changes: {
+            configuration: {
+              before: { passiveEnabled: null },
+              after: { passiveEnabled: false },
+            },
+          },
+        }),
+      )
+    } finally {
+      await profiles.deleteMany({ _id: { $in: ids } })
       await payload.delete({ collection: 'otter-scanners', id: scanner.id })
       await payload.delete({ collection: 'sites', id: site.id })
     }

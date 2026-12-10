@@ -34,6 +34,7 @@ export type ApplicationSettings = {
   mcpEnabled?: boolean | null
   changeManagementEnabled?: boolean | null
   queuedImports?: 'deployment' | 'enabled' | 'disabled' | null
+  queuePassiveStatus?: boolean | null
 }
 
 export const DEFAULT_VULNERABILITY_FEED_INTERVAL_DAYS = 7
@@ -104,6 +105,11 @@ export const queuedImportsEnabled = async (payload: Payload, req?: PayloadReques
     (setting !== 'disabled' && process.env.OTSERVER_QUEUED_IMPORTS === 'on')
   )
 }
+
+// Independent of queued scan imports: missing or unset means enabled so a batch
+// is queued rather than silently discarded when the setting has never been saved.
+export const passiveStatusQueued = async (payload: Payload, req?: PayloadRequest) =>
+  (await readApplicationSettings(payload, req)).queuePassiveStatus !== false
 
 export const isLoopbackControllerURL = (url: URL) =>
   ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)

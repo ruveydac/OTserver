@@ -47,9 +47,19 @@ import {
   isRunLeaseExpired,
   OTTER_RUN_LEASE_MS,
 } from './runLease'
+import { MAX_PASSIVE_STATUS_BYTES, passiveIdleResponse, receivePassiveStatus } from './passive'
 
 const json = (data: unknown, status = 200) =>
   Response.json(data, { headers: { 'Cache-Control': 'no-store' }, status })
+
+const passiveStatuses = [
+  'disabled',
+  'listening',
+  'partial',
+  'captureUnavailable',
+  'adapterUnavailable',
+  'policyRejected',
+] as const
 
 const scannerReport = (input: Record<string, unknown>) => {
   if (
@@ -86,6 +96,17 @@ const scannerReport = (input: Record<string, unknown>) => {
     )
       throw new APIError(`Scanner ${key} must be a bounded list of text values.`, 400)
   }
+  if (
+    input.passiveDropped !== undefined &&
+    (!Number.isSafeInteger(input.passiveDropped) || Number(input.passiveDropped) < 0)
+  )
+    throw new APIError('Scanner passive drop count is invalid.', 400)
+  if (
+    input.passiveStatus !== undefined &&
+    (typeof input.passiveStatus !== 'string' ||
+      !passiveStatuses.includes(input.passiveStatus as (typeof passiveStatuses)[number]))
+  )
+    throw new APIError('Scanner passive status is invalid.', 400)
   if (
     input.computerName !== undefined &&
     (typeof input.computerName !== 'string' ||
@@ -153,6 +174,10 @@ const scannerReport = (input: Record<string, unknown>) => {
       : {}),
     ...(Array.isArray(input.capabilities) ? { capabilities: input.capabilities as string[] } : {}),
     ...(Array.isArray(input.interfaces) ? { interfaces: input.interfaces as string[] } : {}),
+    ...(typeof input.passiveDropped === 'number' ? { passiveDropped: input.passiveDropped } : {}),
+    ...(typeof input.passiveStatus === 'string'
+      ? { passiveStatus: input.passiveStatus as (typeof passiveStatuses)[number] }
+      : {}),
     ...(typeof input.computerName === 'string' ? { computerName: input.computerName.trim() } : {}),
     ...(networkAdapters ? { networkAdapters } : {}),
   }
@@ -1315,7 +1340,7 @@ export const pollOtter: Endpoint['handler'] = async (req) => {
     }
     const run = await assignJob(req, refreshed, now)
     if (!run)
-      return (await pollOtterUpdate(req, refreshed)) || { action: 'idle', retryAfterSeconds: 30 }
+      return (await pollOtterUpdate(req, refreshed)) || (await passiveIdleResponse(req, refreshed))
     return jobResponse(run, refreshed, req)
   })
   return json(response)
@@ -1374,7 +1399,7 @@ export const heartbeatOtterRun: Endpoint['handler'] = async (req) => {
     let run = active.run
     const now = new Date()
     assertCurrentOtterRunLease(run, scanner, now)
-    if (!['running', 'cancel-requested'].includes(run.status))
+    if (!['assigned', 'running', 'cancel-requested'].includes(run.status))
       throw new APIError('This scan run is no longer active.', 409)
     if (await siteBlocksImports(scanner.site, req)) run = await cancelBlockedRun(req, run)
     let leaseExpiresAt = run.leaseExpiresAt
@@ -1789,6 +1814,10 @@ export const revokeOtterScanner: Endpoint['handler'] = async (req) => {
         enrollmentExpiresAt: null,
         credentialHash: null,
         credentialExpiresAt: null,
+        passiveBatchId: null,
+        passiveBatchDigest: null,
+        passiveBatchReceivedAt: null,
+        passiveAppliedAt: null,
         currentRun: null,
         currentUpdate: null,
       },
@@ -1850,10 +1879,21 @@ export const reenrollOtterScanner: Endpoint['handler'] = async (req) => {
         lastSeenAt: null,
         credentialHash: null,
         credentialExpiresAt: null,
+        passiveBatchId: null,
+        passiveBatchDigest: null,
+        passiveBatchReceivedAt: null,
+        passiveAppliedAt: null,
       },
     })
   })
   return json({ controllerUrl, enrollmentToken: token, expiresAt })
+}
+
+export const passiveStatus: Endpoint['handler'] = async (req) => {
+  const scanner = await scannerDocument(req)
+  const raw = await body(req, MAX_PASSIVE_STATUS_BYTES)
+  const result = await receivePassiveStatus(req, scanner, raw)
+  return json(result.body, result.status)
 }
 
 export const otterEndpoints: Endpoint[] = [
@@ -1868,6 +1908,7 @@ export const otterEndpoints: Endpoint[] = [
   { path: '/otter/v1/scanners/:id/reenroll', method: 'post', handler: reenrollOtterScanner },
   { path: '/otter/v1/enroll', method: 'post', handler: enrollOtter },
   { path: '/otter/v1/poll', method: 'post', handler: pollOtter },
+  { path: '/otter/v1/passive-status', method: 'post', handler: passiveStatus },
   { path: '/otter/v1/credentials/rotate', method: 'post', handler: rotateOtterCredential },
   { path: '/otter/v1/profiles/:id/credentials', method: 'get', handler: getOtterCredentials },
   { path: '/otter/v1/profiles/:id/credentials', method: 'post', handler: saveOtterCredentials },

@@ -253,6 +253,16 @@ The scanner-source fallback is low quality. User-entered import overrides are hu
   scanner and exact site from the selected configuration on save, ignoring supplied scope fields.
   New configurations store an encrypted SNMP v2c `public` community by default; later credential
   replacement or clearing must survive configuration edits.
+- Passive discovery is separately capability-negotiated as `passive-v1`. New configurations enable
+  it; `20261210_120000_otter_passive_defaults` sets only missing existing
+  `configuration.passiveEnabled` values to false. A missing value never authorizes capture. Idle
+  policy requires one eligible configuration, or exactly one designated configuration when several
+  are eligible, and expires after five minutes. Bind it to the scanner's exact site, selected
+  interface and adapter MAC, ranges, and enabled passive protocols. Apply bounded reports through
+  audited passive evidence and endpoint updates, never through an import or invented asset. Queue
+  and inline paths share validation; queued execution rechecks scanner credentials, policy, and site
+  eligibility. Otter must acknowledge its final passive batch before starting scan probes. Coordinate
+  protocol and scanner changes with `otter_management.md` and the canonical passive-status schema.
 - Managed import display names include Otter, scanner name, site path/name, and a UTC timestamp.
   Scanner-supplied overrides are discarded in favor of the server-owned run snapshot.
 - Otter Runs expose terminal failure reasons in `message`. Lease expiry records the missed-heartbeat
