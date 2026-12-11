@@ -173,6 +173,13 @@ const exportFile = (localMAC: string, remoteMAC: string) => ({
           raw: { logicalDevices: ['LD0'] },
           warnings: [],
         },
+        {
+          source: 'modbus-tcp',
+          observedAt: '2026-08-10T10:00:28Z',
+          fields: { macAddress: localMAC, protocols: ['modbus-tcp'] },
+          raw: { unitId: 1 },
+          warnings: [],
+        },
       ],
     },
     {
@@ -391,6 +398,7 @@ describe('OTserver Otter importer', () => {
       ['opc-ua', 'medium', ['opc-ua']],
       ['dnp3', 'medium', ['dnp3']],
       ['iec61850', 'medium', ['iec61850']],
+      ['modbus-tcp', 'medium', ['modbus-tcp']],
     ])
     expect(() => parseOTserverOtter(JSON.stringify({ ...file, schemaVersion: 1 }))).toThrow(
       'schemaVersion 2',
@@ -1262,7 +1270,7 @@ describe('OTserver Otter importer', () => {
         gatewayAddress: '192.0.2.1',
         hardwareVersion: 'HW-2',
         ipAddress: '192.0.2.10',
-        lastSeen: '2026-08-10T10:00:27.000Z',
+        lastSeen: '2026-08-10T10:00:28.000Z',
         location: 'Plant1/Line3/Cell2',
         macAddress: localMAC,
         model: 'SIMATIC S7-1500 CPU',
@@ -1279,6 +1287,7 @@ describe('OTserver Otter importer', () => {
           'opc-ua',
           'dnp3',
           'iec61850',
+          'modbus-tcp',
           'smb',
         ],
         serialNumber: 'OPCLAB0001',
@@ -1334,7 +1343,7 @@ describe('OTserver Otter importer', () => {
         pagination: false,
         where: { import: { equals: importID } },
       })
-      expect(observations.docs).toHaveLength(11)
+      expect(observations.docs).toHaveLength(12)
       expect(observations.docs.find(({ source }) => source === 'snmp')?.fields).toMatchObject({
         name: 'sysName Not Set',
       })

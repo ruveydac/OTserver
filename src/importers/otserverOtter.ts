@@ -27,6 +27,7 @@ const sources: Record<string, DataQuality> = {
   https: 'low',
   iec61850: 'medium',
   lldp: 'medium',
+  'modbus-tcp': 'medium',
   netbios: 'medium',
   'niagara-fox': 'medium',
   'omron-fins': 'medium',

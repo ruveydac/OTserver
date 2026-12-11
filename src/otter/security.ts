@@ -136,6 +136,7 @@ const configKeys = new Set([
   'noSnmp',
   'noLldp',
   'noCdp',
+  'noModbusTcp',
   'adsSourceNetId',
   'adsTargetNetIds',
   'adsPorts',

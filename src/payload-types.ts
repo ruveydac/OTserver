@@ -1330,7 +1330,7 @@ export interface OtterProfile {
      */
     passiveIdle?: boolean | null;
     /**
-     * Disables S7, EtherNet/IP, BACnet, FINS, Fox, DNP3, IEC 61850, NetBIOS, SMB, RPC, and OPC UA. ARP, PROFINET, SNMP, LLDP, and CDP are controlled separately.
+     * Disables S7, EtherNet/IP, Modbus TCP, BACnet, FINS, Fox, DNP3, IEC 61850, NetBIOS, SMB, RPC, and OPC UA. ARP, PROFINET, SNMP, LLDP, and CDP are controlled separately.
      */
     noProtocols?: boolean | null;
     noArp?: boolean | null;
@@ -1357,6 +1357,10 @@ export interface OtterProfile {
     noSnmp?: boolean | null;
     noLldp?: boolean | null;
     noCdp?: boolean | null;
+    /**
+     * Disables safe read-only Modbus TCP FC 0x2B/0x0E device identification on TCP/502.
+     */
+    noModbusTcp?: boolean | null;
     /**
      * Optional six-octet AMS NetID. Leave empty to derive it from the selected adapter.
      */
@@ -2921,6 +2925,7 @@ export interface OtterProfilesSelect<T extends boolean = true> {
         noSnmp?: T;
         noLldp?: T;
         noCdp?: T;
+        noModbusTcp?: T;
         adsSourceNetId?: T;
         adsTargetNetIds?: T;
         adsPorts?: T;

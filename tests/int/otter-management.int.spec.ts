@@ -1527,6 +1527,7 @@ describe('Otter management controller', () => {
             noSnmp: false,
             noCdp: false,
             noIoLink: false,
+            noModbusTcp: false,
           },
           assetOverrides: { assetOwner: 'Central owner' },
           customFieldOverrides: { [customField.id]: 7 },
@@ -1654,6 +1655,7 @@ describe('Otter management controller', () => {
       })
       expect(snapshot.configSnapshot).not.toHaveProperty('noCdp')
       expect(snapshot.configSnapshot).not.toHaveProperty('noIoLink')
+      expect(snapshot.configSnapshot).not.toHaveProperty('noModbusTcp')
       expect(snapshot.importOverridesSnapshot).toMatchObject({
         assetOverrides: { assetOwner: 'Central owner' },
       })
@@ -1764,6 +1766,51 @@ describe('Otter management controller', () => {
       expect(ioLinkSnapshot.configSnapshot).toHaveProperty('noIoLink', true)
       await payload.delete({ collection: 'otter-runs', id: ioLinkRunID })
       await payload.update({
+        collection: 'otter-profiles',
+        id: profile.id,
+        data: {
+          configuration: {
+            targets: ['192.0.2.10'],
+            interface: 'eth0',
+            noSnmp: false,
+            noCdp: false,
+            noIoLink: false,
+            noModbusTcp: true,
+          },
+        },
+        overrideAccess: false,
+        user,
+      })
+      await expect(
+        runOtterNow(
+          await request('/otter/v1/runs', {
+            body: { scannerID, profileID: profile.id },
+            token: `JWT ${login.token}`,
+          }),
+        ),
+      ).rejects.toMatchObject({ status: 400 })
+      await payload.update({
+        collection: 'otter-scanners',
+        context: { otterScannerUpdate: true },
+        data: { version: '0.19.0' },
+        id: scannerID!,
+        overrideAccess: true,
+      })
+      const modbusRun = await runOtterNow(
+        await request('/otter/v1/runs', {
+          body: { scannerID, profileID: profile.id },
+          token: `JWT ${login.token}`,
+        }),
+      )
+      const modbusRunID = ((await modbusRun.json()) as { id: string }).id
+      const modbusSnapshot = await payload.findByID({
+        collection: 'otter-runs',
+        id: modbusRunID,
+        depth: 0,
+      })
+      expect(modbusSnapshot.configSnapshot).toHaveProperty('noModbusTcp', true)
+      await payload.delete({ collection: 'otter-runs', id: modbusRunID })
+      await payload.update({
         collection: 'otter-scanners',
         context: { otterScannerUpdate: true },
         data: { version: '0.9.0' },
@@ -1780,6 +1827,7 @@ describe('Otter management controller', () => {
             noSnmp: false,
             noCdp: false,
             noIoLink: false,
+            noModbusTcp: false,
           },
         },
         overrideAccess: false,

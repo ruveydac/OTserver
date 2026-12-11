@@ -726,7 +726,7 @@ export const OtterProfiles: CollectionConfig = {
               label: 'Disable native IP protocols',
               admin: {
                 description:
-                  'Disables S7, EtherNet/IP, BACnet, FINS, Fox, DNP3, IEC 61850, NetBIOS, SMB, RPC, and OPC UA. ARP, PROFINET, SNMP, LLDP, and CDP are controlled separately.',
+                  'Disables S7, EtherNet/IP, Modbus TCP, BACnet, FINS, Fox, DNP3, IEC 61850, NetBIOS, SMB, RPC, and OPC UA. ARP, PROFINET, SNMP, LLDP, and CDP are controlled separately.',
               },
             },
             {
@@ -793,6 +793,16 @@ export const OtterProfiles: CollectionConfig = {
             { name: 'noSnmp', type: 'checkbox', defaultValue: false, label: 'Disable SNMP' },
             { name: 'noLldp', type: 'checkbox', defaultValue: false, label: 'Disable LLDP' },
             { name: 'noCdp', type: 'checkbox', defaultValue: false, label: 'Disable CDP' },
+            {
+              name: 'noModbusTcp',
+              type: 'checkbox',
+              defaultValue: false,
+              label: 'Disable Modbus TCP',
+              admin: {
+                description:
+                  'Disables safe read-only Modbus TCP FC 0x2B/0x0E device identification on TCP/502.',
+              },
+            },
             {
               name: 'adsSourceNetId',
               label: 'ADS source NetID',

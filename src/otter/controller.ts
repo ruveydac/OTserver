@@ -333,6 +333,14 @@ const supportsNoIoLink = (version?: string | null) => {
   }
 }
 
+const supportsNoModbusTcp = (version?: string | null) => {
+  try {
+    return Boolean(version && compareOtterVersions(version, '0.19.0') >= 0)
+  } catch {
+    return false
+  }
+}
+
 const publicControllerURL = async (req: PayloadRequest, configuredValue?: string) => {
   const value = configuredValue ?? (await configuredControllerURL(req.payload, req))
   if (!value)
@@ -373,6 +381,12 @@ const runInput = async (
       400,
     )
   if (configSnapshot.noIoLink === false) delete configSnapshot.noIoLink
+  if (configSnapshot.noModbusTcp === true && !supportsNoModbusTcp(scanner.version))
+    throw new APIError(
+      'Disabling Modbus TCP requires an Otter scanner running version 0.19.0 or newer.',
+      400,
+    )
+  if (configSnapshot.noModbusTcp === false) delete configSnapshot.noModbusTcp
   return {
     configSnapshot,
     importOverridesSnapshot: {

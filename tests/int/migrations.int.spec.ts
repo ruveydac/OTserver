@@ -14,10 +14,14 @@ const otterProtocolDefaults = migrations.find(
 const otterPassiveDefaults = migrations.find(
   ({ name }) => name === '20261210_120000_otter_passive_defaults',
 )!
+const otterModbusDefaults = migrations.find(
+  ({ name }) => name === '20261211_120000_otter_modbus_defaults',
+)!
 const legacyMigrations = migrations.filter(
   (migration) =>
     migration !== otterProtocolDefaults &&
     migration !== otterPassiveDefaults &&
+    migration !== otterModbusDefaults &&
     migration.name !== '20261206_120000_vulnerability_applicability' &&
     migration.name !== '20261206_180000_potential_vulnerability_count' &&
     migration.name !== '20261206_200000_csaf_all_versions',
@@ -389,6 +393,85 @@ describe('Otter passive defaults migration', () => {
             configuration: {
               before: { passiveEnabled: null },
               after: { passiveEnabled: false },
+            },
+          },
+        }),
+      )
+    } finally {
+      await profiles.deleteMany({ _id: { $in: ids } })
+      await payload.delete({ collection: 'otter-scanners', id: scanner.id })
+      await payload.delete({ collection: 'sites', id: site.id })
+    }
+  })
+})
+
+describe('Otter Modbus TCP defaults migration', () => {
+  it('disables only missing Modbus TCP choices and audits the nested configuration field', async () => {
+    const site = await payload.create({
+      collection: 'sites',
+      data: { name: `Otter Modbus migration ${randomUUID()}`, type: await siteTypeID(payload) },
+    })
+    const scanner = await payload.create({
+      collection: 'otter-scanners',
+      data: { name: `Otter Modbus scanner ${randomUUID()}`, site: site.id },
+    })
+    const profiles = payload.db.collections['otter-profiles'].collection
+    const ObjectId = payload.db.connection.base.Types.ObjectId
+    const targets = ['192.0.2.1']
+    const legacy = await profiles.insertOne({
+      configuration: { targets, noSnmp: true },
+      name: 'Legacy Modbus configuration',
+      scanner: new ObjectId(scanner.id),
+      site: new ObjectId(site.id),
+    })
+    const explicitNull = await profiles.insertOne({
+      configuration: { targets, noModbusTcp: null },
+      name: 'Null Modbus configuration',
+      scanner: new ObjectId(scanner.id),
+      site: new ObjectId(site.id),
+    })
+    const explicitFalse = await profiles.insertOne({
+      configuration: { targets, noModbusTcp: false },
+      name: 'Enabled Modbus configuration',
+      scanner: new ObjectId(scanner.id),
+      site: new ObjectId(site.id),
+    })
+    const ids = [legacy.insertedId, explicitNull.insertedId, explicitFalse.insertedId]
+    try {
+      await payload.db.migrate({ migrations: [otterModbusDefaults] as never })
+      for (const [index, expected] of [
+        { targets, noSnmp: true, noModbusTcp: true },
+        { targets, noModbusTcp: true },
+        { targets, noModbusTcp: false },
+      ].entries()) {
+        expect(
+          await payload.findByID({
+            collection: 'otter-profiles',
+            id: String(ids[index]),
+            depth: 0,
+          }),
+        ).toMatchObject({ configuration: expected })
+      }
+      const audit = await payload.find({
+        collection: 'audit-logs',
+        depth: 0,
+        where: { targetCollection: { equals: 'otter-profiles' }, site: { equals: site.id } },
+      })
+      expect(audit.totalDocs).toBe(2)
+      expect(audit.docs).toContainEqual(
+        expect.objectContaining({
+          actorName: 'Versioned migration',
+          documentID: String(legacy.insertedId),
+          changes: { configuration: { before: {}, after: { noModbusTcp: true } } },
+        }),
+      )
+      expect(audit.docs).toContainEqual(
+        expect.objectContaining({
+          documentID: String(explicitNull.insertedId),
+          changes: {
+            configuration: {
+              before: { noModbusTcp: null },
+              after: { noModbusTcp: true },
             },
           },
         }),
