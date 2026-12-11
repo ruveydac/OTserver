@@ -623,6 +623,7 @@ export interface Asset {
         | 'profinet'
         | 'profinet-pnio'
         | 'opc-ua'
+        | 'self-report'
         | 'smb'
         | 's7'
         | 'other'
@@ -754,6 +755,7 @@ export interface VirtualSystem {
         | 'profinet'
         | 'profinet-pnio'
         | 'opc-ua'
+        | 'self-report'
         | 'smb'
         | 's7'
         | 'other'
@@ -1361,6 +1363,10 @@ export interface OtterProfile {
      * Disables safe read-only Modbus TCP FC 0x2B/0x0E and FC 0x11 device identification on TCP/502.
      */
     noModbusTcp?: boolean | null;
+    /**
+     * Report the local scanner host’s own operating system, hardware, and network adapter details as a high-quality self-report observation. Requires a scanner supporting self-report-v1.
+     */
+    selfReport?: boolean | null;
     /**
      * Optional six-octet AMS NetID. Leave empty to derive it from the selected adapter.
      */
@@ -2926,6 +2932,7 @@ export interface OtterProfilesSelect<T extends boolean = true> {
         noLldp?: T;
         noCdp?: T;
         noModbusTcp?: T;
+        selfReport?: T;
         adsSourceNetId?: T;
         adsTargetNetIds?: T;
         adsPorts?: T;

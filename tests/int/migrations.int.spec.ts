@@ -17,11 +17,15 @@ const otterPassiveDefaults = migrations.find(
 const otterModbusDefaults = migrations.find(
   ({ name }) => name === '20261211_120000_otter_modbus_defaults',
 )!
+const otterSelfReportDefaults = migrations.find(
+  ({ name }) => name === '20261211_150000_otter_self_report_defaults',
+)!
 const legacyMigrations = migrations.filter(
   (migration) =>
     migration !== otterProtocolDefaults &&
     migration !== otterPassiveDefaults &&
     migration !== otterModbusDefaults &&
+    migration !== otterSelfReportDefaults &&
     migration.name !== '20261206_120000_vulnerability_applicability' &&
     migration.name !== '20261206_180000_potential_vulnerability_count' &&
     migration.name !== '20261206_200000_csaf_all_versions',
@@ -552,6 +556,166 @@ describe('Otter Modbus TCP defaults migration', () => {
       )
       await expect(
         otterModbusDefaults.down({
+          payload,
+          req: await createLocalReq({}, payload),
+          session: undefined,
+        } as never),
+      ).rejects.toThrow(/not reversible/i)
+    } finally {
+      await payload.delete({ collection: 'otter-runs', id: existingRun.id })
+      await payload.delete({ collection: 'otter-profiles', id: freshProfile.id })
+      await profiles.deleteMany({ _id: { $in: ids } })
+      await payload.delete({ collection: 'users', id: admin.id })
+      await payload.delete({ collection: 'otter-scanners', id: scanner.id })
+      await payload.delete({ collection: 'sites', id: site.id })
+    }
+  })
+})
+
+describe('Otter self-report defaults migration', () => {
+  it('sets unset Otter selfReport to false on existing configurations while preserving explicit choices', async () => {
+    const site = await payload.create({
+      collection: 'sites',
+      data: {
+        name: `Otter self-report migration ${randomUUID()}`,
+        type: await siteTypeID(payload),
+      },
+    })
+    const scanner = await payload.create({
+      collection: 'otter-scanners',
+      data: { name: `Otter self-report scanner ${randomUUID()}`, site: site.id },
+    })
+    const admin = await payload.create({
+      collection: 'users',
+      data: {
+        email: `otter-self-report-migration-${randomUUID()}@example.test`,
+        name: 'Otter self-report migration admin',
+        password: randomUUID(),
+        role: (await ensureAdminRole(payload)).id,
+      },
+    })
+    const profiles = payload.db.collections['otter-profiles'].collection
+    const ObjectId = payload.db.connection.base.Types.ObjectId
+    const targets = ['192.0.2.1']
+    const legacy = await profiles.insertOne({
+      configuration: { targets, noSnmp: true },
+      name: 'Legacy self-report configuration',
+      scanner: new ObjectId(scanner.id),
+      site: new ObjectId(site.id),
+    })
+    const explicitNull = await profiles.insertOne({
+      configuration: { targets, selfReport: null },
+      name: 'Null self-report configuration',
+      scanner: new ObjectId(scanner.id),
+      site: new ObjectId(site.id),
+    })
+    const explicitTrue = await profiles.insertOne({
+      configuration: { targets, selfReport: true },
+      name: 'Enabled self-report configuration',
+      scanner: new ObjectId(scanner.id),
+      site: new ObjectId(site.id),
+    })
+    const existingRun = await payload.create({
+      collection: 'otter-runs',
+      data: {
+        configSnapshot: { name: 'Legacy snapshot', targets },
+        name: 'Existing run before self-report migration',
+        scanner: scanner.id,
+        site: site.id,
+        status: 'completed',
+      },
+      overrideAccess: true,
+    })
+    const freshProfile = await payload.create({
+      collection: 'otter-profiles',
+      data: {
+        configuration: { targets },
+        name: 'Fresh self-report profile',
+        scanner: scanner.id,
+        site: site.id,
+      },
+      overrideAccess: true,
+      user: admin,
+    })
+    expect(freshProfile.configuration).toMatchObject({ selfReport: false })
+    const ids = [legacy.insertedId, explicitNull.insertedId, explicitTrue.insertedId]
+    try {
+      await payload.db.migrate({ migrations: [otterSelfReportDefaults] as never })
+      for (const [index, expected] of [
+        { targets, noSnmp: true, selfReport: false },
+        { targets, selfReport: false },
+        { targets, selfReport: true },
+      ].entries()) {
+        expect(
+          await payload.findByID({
+            collection: 'otter-profiles',
+            id: String(ids[index]),
+            depth: 0,
+          }),
+        ).toMatchObject({ configuration: expected })
+      }
+      expect(
+        (
+          await payload.findByID({
+            collection: 'otter-runs',
+            id: existingRun.id,
+            depth: 0,
+          })
+        ).configSnapshot,
+      ).toEqual({ name: 'Legacy snapshot', targets })
+
+      await payload.update({
+        collection: 'otter-profiles',
+        data: { configuration: { targets, noSnmp: true, selfReport: true } },
+        id: String(legacy.insertedId),
+        overrideAccess: true,
+        user: admin,
+      })
+      await otterSelfReportDefaults.up({
+        payload,
+        req: await createLocalReq({}, payload),
+        session: undefined,
+      } as never)
+      expect(
+        await payload.findByID({
+          collection: 'otter-profiles',
+          id: String(legacy.insertedId),
+          depth: 0,
+        }),
+      ).toMatchObject({ configuration: { targets, noSnmp: true, selfReport: true } })
+
+      const audit = await payload.find({
+        collection: 'audit-logs',
+        depth: 0,
+        where: {
+          and: [
+            { actorName: { equals: 'Versioned migration' } },
+            { targetCollection: { equals: 'otter-profiles' } },
+            { site: { equals: site.id } },
+          ],
+        },
+      })
+      expect(audit.totalDocs).toBe(2)
+      expect(audit.docs).toContainEqual(
+        expect.objectContaining({
+          actorName: 'Versioned migration',
+          documentID: String(legacy.insertedId),
+          changes: { configuration: { before: {}, after: { selfReport: false } } },
+        }),
+      )
+      expect(audit.docs).toContainEqual(
+        expect.objectContaining({
+          documentID: String(explicitNull.insertedId),
+          changes: {
+            configuration: {
+              before: { selfReport: null },
+              after: { selfReport: false },
+            },
+          },
+        }),
+      )
+      await expect(
+        otterSelfReportDefaults.down({
           payload,
           req: await createLocalReq({}, payload),
           session: undefined,

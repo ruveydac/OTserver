@@ -246,12 +246,18 @@ The scanner-source fallback is low quality. User-entered import overrides are hu
   snapshots, and require scanner version 0.18.0 or newer when it is `true`.
   `noModbusTcp` disables Modbus TCP discovery; omit its default `false` from run snapshots, and
   require scanner version 0.20.0 or newer when it is `true`.
+  `selfReport` enables host self-reporting as a high-quality `self-report` observation and protocol
+  type; it defaults to `false`, is omitted from run snapshots when `false`, and requires the
+  `self-report-v1` scanner capability when `true`. Keep SMBIOS/DMI serials descriptive only (never
+  auto-mint `asset-identifiers` keys from them) and keep `networkAdapterVendor` separate from
+  hardware `vendor`.
   Add a versioned migration when introducing a discovery protocol or probe. Backfill only unset
   options to disabled on existing configurations so an upgrade does not expand discovery scope.
   Preserve explicit choices and existing run snapshots. The `20261121_150000_otter_protocol_defaults`
-  migration disables unset IO-Link and CDP options, and `20261211_120000_otter_modbus_defaults`
-  disables unset Modbus TCP options; back up and run `pnpm migrate` before resuming
-  managed scans. Older scanners must meet the existing minimum version for any disable option used.
+  migration disables unset IO-Link and CDP options, `20261211_120000_otter_modbus_defaults` disables
+  unset Modbus TCP options, and `20261211_150000_otter_self_report_defaults` sets unset `selfReport`
+  options to `false`; back up and run `pnpm migrate` before resuming managed scans. Older scanners
+  must meet the existing minimum version or capability for any gated option used.
   Manual configuration runs require a Yes/No authorization confirmation. Schedules derive their
   scanner and exact site from the selected configuration on save, ignoring supplied scope fields.
   New configurations store an encrypted SNMP v2c `public` community by default; later credential

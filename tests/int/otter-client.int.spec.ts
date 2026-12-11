@@ -227,15 +227,13 @@ describe.skipIf(!process.env.OTTER_CLIENT_BIN)('Rust controller interoperability
             )
             .toBe(true),
         ])
-        expect(
-          (
-            await payload.findByID({
-              collection: 'otter-scanners',
-              id: scanner.scanner.id,
-              depth: 0,
-            })
-          ).version,
-        ).toBeTruthy()
+        const enrolledScanner = await payload.findByID({
+          collection: 'otter-scanners',
+          id: scanner.scanner.id,
+          depth: 0,
+        })
+        expect(enrolledScanner.version).toBeTruthy()
+        expect(enrolledScanner.capabilities).toContain('self-report-v1')
         const enrollmentLog = await readFile(join(stateDirectory, 'controller.log'), 'utf8')
         expect(requests).toContainEqual({ path: '/api/otter/v1/enroll', status: 201 })
         await new Promise<void>((done) => {
@@ -315,6 +313,80 @@ describe.skipIf(!process.env.OTTER_CLIENT_BIN)('Rust controller interoperability
           client!.once('close', () => done())
           client!.kill('SIGKILL')
         })
+        if (format === 'http') {
+          await payload.update({
+            collection: 'otter-profiles',
+            id: profile.id,
+            overrideAccess: false,
+            user,
+            data: {
+              configuration: { ...profile.configuration, selfReport: true },
+            },
+          })
+          const selfRun = (await management('runs', {
+            scannerID: scanner.scanner.id,
+            profileID: profile.id,
+          })) as { id: string }
+          created.push({ collection: 'otter-runs', id: selfRun.id })
+          await Promise.race([
+            startClient(url, false),
+            expect
+              .poll(
+                async () => {
+                  const state = JSON.parse(
+                    await readFile(join(directory, 'state', 'agent-state.json'), 'utf8'),
+                  )
+                  return state.assignment?.id === selfRun.id ? state.assignment?.phase : undefined
+                },
+                { timeout: 60_000 },
+              )
+              .toBe('terminal'),
+          ])
+          const selfExport = JSON.parse(
+            await readFile(join(directory, 'state', `${selfRun.id}.otserver.json`), 'utf8'),
+          )
+          expect(selfExport).toMatchObject({ format: 'otserver-scan', schemaVersion: 2 })
+          const selfAssets = await payload.find({
+            collection: 'assets',
+            depth: 0,
+            pagination: false,
+            where: { site: { equals: site.id } },
+          })
+          if (selfExport.devices.length > 0) {
+            expect(selfAssets.docs).toHaveLength(1)
+            expect(selfAssets.docs[0]).toMatchObject({
+              osAccuracy: 100,
+              protocols: expect.arrayContaining(['self-report']),
+              status: 'online',
+            })
+            expect(selfAssets.docs[0].operatingSystem).toBeTruthy()
+            const selfObservations = await payload.find({
+              collection: 'asset-observations',
+              depth: 0,
+              where: {
+                and: [
+                  { asset: { equals: selfAssets.docs[0].id } },
+                  { source: { equals: 'self-report' } },
+                ],
+              },
+            })
+            expect(selfObservations.totalDocs).toBeGreaterThanOrEqual(1)
+            expect(selfObservations.docs[0].quality).toBe('high')
+          }
+          await new Promise<void>((done) => {
+            client!.once('close', () => done())
+            client!.kill('SIGKILL')
+          })
+          await payload.update({
+            collection: 'otter-profiles',
+            id: profile.id,
+            overrideAccess: false,
+            user,
+            data: {
+              configuration: { ...profile.configuration, selfReport: false },
+            },
+          })
+        }
         await payload.update({
           collection: 'otter-profiles',
           id: profile.id,
@@ -345,7 +417,10 @@ describe.skipIf(!process.env.OTTER_CLIENT_BIN)('Rust controller interoperability
         expect(
           requests.filter(({ path, status }) => path === '/api/otter/v1/enroll' && status === 201),
         ).toHaveLength(1)
-        expect(requests.filter(({ path }) => path === '/api/asset-imports')).toHaveLength(1)
+        const expectedUploads = format === 'http' ? 2 : 1
+        expect(requests.filter(({ path }) => path === '/api/asset-imports')).toHaveLength(
+          expectedUploads,
+        )
         expect(
           requests.filter(({ path }) => path === `/api/otter/v1/runs/${run.id}/start`),
         ).toHaveLength(1)
@@ -372,7 +447,9 @@ describe.skipIf(!process.env.OTTER_CLIENT_BIN)('Rust controller interoperability
             path: `/api/otter/v1/runs/${failedRun.id}/finish`,
             status: 200,
           })
-        expect(requests.filter(({ path }) => path === '/api/asset-imports')).toHaveLength(1)
+        expect(requests.filter(({ path }) => path === '/api/asset-imports')).toHaveLength(
+          expectedUploads,
+        )
         expect(output).not.toContain(scanner.enrollmentToken)
         expect(output).not.toContain(saved.fileCredential!.credential)
         const log = await readFile(join(stateDirectory, 'controller.log'), 'utf8')
@@ -397,8 +474,22 @@ describe.skipIf(!process.env.OTTER_CLIENT_BIN)('Rust controller interoperability
             pagination: false,
             where: { site: { equals: site.id } },
           })
-          for (const imported of imports.docs)
+          for (const imported of imports.docs) {
+            await payload.delete({
+              collection: 'asset-observations',
+              overrideAccess: true,
+              where: { import: { equals: imported.id } },
+            })
             await payload.delete({ collection: 'asset-imports', id: imported.id })
+          }
+          const siteAssets = await payload.find({
+            collection: 'assets',
+            depth: 0,
+            pagination: false,
+            where: { site: { equals: site.id } },
+          })
+          for (const asset of siteAssets.docs)
+            await payload.delete({ collection: 'assets', id: asset.id })
         }
         for (const document of created.reverse()) await payload.delete(document)
         await rm(directory, { recursive: true, force: true })

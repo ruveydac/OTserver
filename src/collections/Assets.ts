@@ -874,6 +874,7 @@ export const Assets: CollectionConfig = {
         { label: 'PROFINET', value: 'profinet' },
         { label: 'PROFINET PNIO', value: 'profinet-pnio' },
         { label: 'OPC UA', value: 'opc-ua' },
+        { label: 'Self-report', value: 'self-report' },
         { label: 'SMB', value: 'smb' },
         { label: 'S7', value: 's7' },
         { label: 'Other', value: 'other' },

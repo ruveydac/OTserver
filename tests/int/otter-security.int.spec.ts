@@ -198,6 +198,7 @@ describe('Otter security and scheduling boundaries', () => {
         disablePnEpm: true,
         noIoLink: true,
         noModbusTcp: true,
+        selfReport: true,
         noSnmp: true,
         noSmb: true,
         noRpc: true,
@@ -213,6 +214,7 @@ describe('Otter security and scheduling boundaries', () => {
       disablePnEpm: true,
       noIoLink: true,
       noModbusTcp: true,
+      selfReport: true,
       noSmb: true,
       noRpc: true,
       noHttp: true,
@@ -236,6 +238,9 @@ describe('Otter security and scheduling boundaries', () => {
     )
     expect(() =>
       validateOtterConfiguration({ targets: ['192.0.2.1'], noModbusTcp: 'false' }),
+    ).toThrow(/boolean/i)
+    expect(() =>
+      validateOtterConfiguration({ targets: ['192.0.2.1'], selfReport: 'true' }),
     ).toThrow(/boolean/i)
     expect(() => validateOtterConfiguration({ targets: ['192.0.2.0/15'] })).toThrow(/65,536/i)
     expect(() => validateOtterConfiguration({ targets: ['192.0.2.1'], interface: '  ' })).toThrow(

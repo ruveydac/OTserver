@@ -19,6 +19,7 @@ export const protocolLabels: Record<string, string> = {
   other: 'Other',
   profinet: 'PROFINET',
   s7: 'S7',
+  'self-report': 'Self-report',
 }
 
 const dateFormatter = new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium', timeStyle: 'short' })

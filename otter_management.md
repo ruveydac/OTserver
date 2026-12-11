@@ -21,7 +21,10 @@ API and that scanner's own imports. They are not Payload user credentials.
 
 3. Create an **Otter configuration** for that scanner and exact site. Select the scan interface,
    targets, protocol options, and any human import overrides. The scanner must report its selected
-   interface and adapter inventory to OTserver.
+   interface and adapter inventory to OTserver. **Include scanner host (self-report)**
+   (`configuration.selfReport`) is disabled by default; enabling it requires a scanner advertising
+   the `self-report-v1` capability and records the scanner host's own operating system, hardware,
+   and network adapter details as a high-quality `self-report` observation and protocol type.
 4. Start a manual run from the configuration or create a schedule that references it. Manual runs
    require an explicit authorization confirmation. Scans and imports remain separate: a queued scan
    import can still be processing after Otter finishes the run.

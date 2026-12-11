@@ -371,6 +371,15 @@ const runInput = async (
       400,
     )
   if (configSnapshot.noModbusTcp === false) delete configSnapshot.noModbusTcp
+  if (
+    configSnapshot.selfReport === true &&
+    (!Array.isArray(scanner.capabilities) || !scanner.capabilities.includes('self-report-v1'))
+  )
+    throw new APIError(
+      'Host self-reporting requires an Otter scanner that supports the self-report-v1 capability.',
+      400,
+    )
+  if (configSnapshot.selfReport === false) delete configSnapshot.selfReport
   return {
     configSnapshot,
     importOverridesSnapshot: {
@@ -2355,7 +2364,7 @@ export const otterEndpoints: Endpoint[] = [
           '201': { description: '{id,status:"queued"}' },
           '400': {
             description:
-              'Profile does not belong to the scanner/site, or scanner version too old for a disabled protocol option',
+              'Profile does not belong to the scanner/site, scanner version too old for a disabled protocol option, or scanner lacks self-report-v1 capability',
           },
           '409': { description: 'Scanner disabled' },
           '429': { description: '20 queued runs reached' },

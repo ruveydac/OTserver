@@ -804,6 +804,16 @@ export const OtterProfiles: CollectionConfig = {
               },
             },
             {
+              name: 'selfReport',
+              type: 'checkbox',
+              defaultValue: false,
+              label: 'Include scanner host (self-report)',
+              admin: {
+                description:
+                  'Report the local scanner host’s own operating system, hardware, and network adapter details as a high-quality self-report observation. Requires a scanner supporting self-report-v1.',
+              },
+            },
+            {
               name: 'adsSourceNetId',
               label: 'ADS source NetID',
               type: 'text',

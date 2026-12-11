@@ -13,6 +13,7 @@ import * as migration_20261206_200000_csaf_all_versions from './20261206_200000_
 import * as migration_20261207_120000_pending_vulnerability_review_counts from './20261207_120000_pending_vulnerability_review_counts'
 import * as migration_20261210_120000_otter_passive_defaults from './20261210_120000_otter_passive_defaults'
 import * as migration_20261211_120000_otter_modbus_defaults from './20261211_120000_otter_modbus_defaults'
+import * as migration_20261211_150000_otter_self_report_defaults from './20261211_150000_otter_self_report_defaults'
 
 export const migrations = [
   {
@@ -89,5 +90,10 @@ export const migrations = [
     up: migration_20261211_120000_otter_modbus_defaults.up,
     down: migration_20261211_120000_otter_modbus_defaults.down,
     name: '20261211_120000_otter_modbus_defaults',
+  },
+  {
+    up: migration_20261211_150000_otter_self_report_defaults.up,
+    down: migration_20261211_150000_otter_self_report_defaults.down,
+    name: '20261211_150000_otter_self_report_defaults',
   },
 ]
