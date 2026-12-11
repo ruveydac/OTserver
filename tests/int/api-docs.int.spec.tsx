@@ -22,7 +22,9 @@ describe('API documentation', () => {
   let payload: Payload
   let roleID: string
   let userID: string
+  let adminUserID: string
   const apiKey = randomUUID()
+  const adminApiKey = randomUUID()
 
   beforeAll(async () => {
     payload = await getPayload({ config })
@@ -42,9 +44,26 @@ describe('API documentation', () => {
       },
     })
     userID = user.id
+    const adminRoles = await payload.find({
+      collection: 'user-roles',
+      where: { name: { equals: 'Admin' } },
+      limit: 1,
+    })
+    const adminUser = await payload.create({
+      collection: 'users',
+      data: {
+        apiKey: adminApiKey,
+        enableAPIKey: true,
+        email: `api-docs-admin-${randomUUID()}@example.test`,
+        password: randomUUID(),
+        role: adminRoles.docs[0].id,
+      },
+    })
+    adminUserID = adminUser.id
   })
 
   afterAll(async () => {
+    if (adminUserID) await payload.delete({ collection: 'users', id: adminUserID })
     if (userID) await payload.delete({ collection: 'users', id: userID })
     if (roleID) await payload.delete({ collection: 'user-roles', id: roleID })
   })
@@ -65,7 +84,7 @@ describe('API documentation', () => {
     }
   })
 
-  it('generates only the approved inventory reference for a non-admin user', async () => {
+  it('generates only the inventory reference for a non-admin user without leaking credentials', async () => {
     const response = await GET(
       new Request('http://localhost/api-docs/openapi.json', {
         headers: { Authorization: `users API-Key ${apiKey}` },
@@ -80,32 +99,199 @@ describe('API documentation', () => {
       in: 'header',
       name: 'Authorization',
     })
-    expect(document.components.schemas.SiteTypes).toMatchObject({
-      type: 'object',
-      description: 'Related document omitted from this inventory reference.',
+    expect(document.components.securitySchemes.OtterMachine).toMatchObject({
+      type: 'apiKey',
+      in: 'header',
+      name: 'Authorization',
     })
-    expect(Object.keys(document.paths)).toContain('/api/assets')
+    expect(document.components.securitySchemes.McpBearer).toBeUndefined()
+    expect(document.components.schemas.SiteTypes).toMatchObject({ type: 'object' })
     expect(document.paths['/api/assets/{id}/vulnerabilities'].get).toMatchObject({
       summary: 'Read asset vulnerability findings',
       security: [{ PayloadToken: [] }],
     })
-    expect(Object.keys(document.paths)).toContain('/api/sites')
-    expect(Object.keys(document.paths)).toContain('/api/asset-imports')
-    expect(Object.keys(document.paths)).toEqual(
-      expect.arrayContaining(['/api/asset-classes', '/api/tags']),
-    )
+    const expectedPaths = [
+      // Inventory collections and their custom actions
+      '/api/assets',
+      '/api/sites',
+      '/api/asset-classes',
+      '/api/tags',
+      '/api/tag-groups',
+      '/api/asset-imports',
+      '/api/assets/bulk-tags',
+      '/api/assets/{id}/identity',
+      '/api/assets/{id}/vulnerability-review',
+      '/api/assets/{id}/confirm-class',
+      '/api/assets/{id}/inventory-review',
+      '/api/assets/export-csv',
+      '/api/assets/export-inventory-csv',
+      '/api/assets/export-vulnerabilities-csv',
+      '/api/assets/export-vulnerability-management-csv',
+      '/api/assets/export-vulnerability-audit-csv',
+      '/api/asset-imports/{id}/retry',
+      // Self-service auth and health
+      '/api/users/login',
+      '/api/users/me',
+      '/api/users/access',
+      '/api/health/ready',
+      '/health/live',
+      '/api-docs/openapi.json',
+    ]
+    expect(Object.keys(document.paths)).toEqual(expect.arrayContaining(expectedPaths))
+    // Access-control/configuration collections and restricted routes stay hidden from non-admins.
+    for (const hiddenPath of [
+      '/api/users',
+      '/api/user-roles',
+      '/api/site-types',
+      '/api/virtual-systems',
+      '/api/changes',
+      '/api/audit-logs',
+      '/api/device-catalog',
+      '/api/asset-fields',
+      '/api/otter-scanners',
+      '/api/otter-profiles',
+      '/api/globals/application-settings',
+      '/api/payload-jobs',
+      '/api/payload-jobs/run',
+      '/api/device-catalog/import',
+      '/api/vulnerability-feeds/refresh',
+      '/api/operations',
+      '/api/mcp',
+      '/api/otter/v1/overview',
+      '/api/otter/v1/enroll',
+      '/api/users/init',
+      '/api/users/first-register',
+    ])
+      expect(Object.keys(document.paths)).not.toContain(hiddenPath)
+    expect(Object.keys(document.paths)).not.toContain('/api/openapi.json')
+    expect(Object.keys(document.paths)).not.toContain('/api/docs')
+    // No config-level path may be emitted without the /api prefix Payload mounts it under.
     expect(
-      Object.keys(document.paths).every((path) =>
-        /^\/api\/(assets|sites|asset-classes|tags|tag-groups|asset-imports)(\/|$)/.test(path),
+      Object.keys(document.paths).filter(
+        (path) =>
+          !path.startsWith('/api/') && path !== '/health/live' && path !== '/api-docs/openapi.json',
       ),
-    ).toBe(true)
+    ).toEqual([])
     const contents = JSON.stringify(document)
     expect(contents).not.toContain(apiKey)
     expect(contents).not.toContain('credentialHash')
-    expect(contents).not.toContain('/api/otter/v1')
-    expect(contents).not.toContain('/api/users')
-    expect(contents).not.toContain('/api/payload-jobs')
-    expect(contents).not.toContain('/api/audit-logs')
+    expect(contents).not.toContain('enrollmentTokenHash')
+    expect(contents).not.toContain('encryptedCredentials')
+    expect(contents).not.toContain('apiKeyIndex')
+    expect(contents).not.toContain('"apiKey":')
+    expect(contents).not.toContain('configSnapshot')
+    expect(contents).not.toContain('importOverridesSnapshot')
+    for (const [, name] of contents.matchAll(/"#\/components\/schemas\/([^"]+)"/g))
+      expect(document.components.schemas).toHaveProperty(name)
+  })
+
+  it('generates the complete route reference for an administrator without leaking credentials', async () => {
+    const response = await GET(
+      new Request('http://localhost/api-docs/openapi.json', {
+        headers: { Authorization: `users API-Key ${adminApiKey}` },
+      }),
+    )
+    expect(response.status).toBe(200)
+    const document = await response.json()
+    expect(document.components.securitySchemes.McpBearer).toMatchObject({
+      type: 'http',
+      scheme: 'bearer',
+    })
+    expect(document.components.securitySchemes.OtterMachine).toMatchObject({
+      type: 'apiKey',
+      in: 'header',
+      name: 'Authorization',
+    })
+    const expectedPaths = [
+      '/api/assets',
+      '/api/sites',
+      '/api/asset-classes',
+      '/api/tags',
+      '/api/tag-groups',
+      '/api/asset-imports',
+      '/api/virtual-systems',
+      '/api/changes',
+      '/api/site-types',
+      '/api/users',
+      '/api/user-roles',
+      '/api/audit-logs',
+      '/api/vulnerabilities',
+      '/api/device-catalog',
+      '/api/asset-fields',
+      '/api/otter-scanners',
+      '/api/otter-profiles',
+      '/api/globals/application-settings',
+      '/api/users/login',
+      '/api/users/me',
+      '/api/users/access',
+      '/api/users/init',
+      '/api/users/first-register',
+      '/api/payload-jobs',
+      '/api/payload-jobs/run',
+      '/api/payload-jobs/handle-schedules',
+      '/api/assets/bulk-tags',
+      '/api/assets/{id}/identity',
+      '/api/assets/{id}/vulnerability-review',
+      '/api/assets/{id}/confirm-class',
+      '/api/assets/{id}/inventory-review',
+      '/api/assets/export-csv',
+      '/api/assets/export-inventory-csv',
+      '/api/assets/export-vulnerabilities-csv',
+      '/api/assets/export-vulnerability-management-csv',
+      '/api/assets/export-vulnerability-audit-csv',
+      '/api/assets/migrate-identity',
+      '/api/virtual-systems/{id}/inventory-review',
+      '/api/changes/assignees',
+      '/api/asset-imports/{id}/retry',
+      '/api/device-catalog/import',
+      '/api/vulnerability-feeds/control',
+      '/api/vulnerability-feeds/refresh',
+      '/api/vulnerability-feeds/stop',
+      '/api/vulnerability-feeds/offline/check',
+      '/api/vulnerability-feeds/offline/import',
+      '/api/otter-releases/control',
+      '/api/otter-releases/refresh',
+      '/api/health/ready',
+      '/api/operations',
+      '/health/live',
+      '/api-docs/openapi.json',
+      '/api/otter/v1/overview',
+      '/api/otter/v1/enroll',
+      '/api/otter/v1/poll',
+      '/api/otter/v1/passive-status',
+      '/api/otter/v1/credentials/rotate',
+      '/api/otter/v1/scanners',
+      '/api/otter/v1/scanners/{id}',
+      '/api/otter/v1/scanners/{id}/revoke',
+      '/api/otter/v1/scanners/{id}/reenroll',
+      '/api/otter/v1/runs',
+      '/api/otter/v1/runs/{id}/cancel',
+      '/api/otter/v1/runs/{id}/start',
+      '/api/otter/v1/runs/{id}/heartbeat',
+      '/api/otter/v1/runs/{id}/finish',
+      '/api/otter/v1/updates',
+      '/api/otter/v1/updates/releases',
+      '/api/otter/v1/updates/{id}/binary',
+      '/api/otter/v1/updates/{id}/status',
+      '/api/otter/v1/profiles/{id}/credentials',
+      '/api/mcp',
+    ]
+    expect(Object.keys(document.paths)).toEqual(expect.arrayContaining(expectedPaths))
+    expect(
+      Object.keys(document.paths).filter(
+        (path) =>
+          !path.startsWith('/api/') && path !== '/health/live' && path !== '/api-docs/openapi.json',
+      ),
+    ).toEqual([])
+    const contents = JSON.stringify(document)
+    expect(contents).not.toContain(adminApiKey)
+    expect(contents).not.toContain('credentialHash')
+    expect(contents).not.toContain('enrollmentTokenHash')
+    expect(contents).not.toContain('encryptedCredentials')
+    expect(contents).not.toContain('apiKeyIndex')
+    expect(contents).not.toContain('"apiKey":')
+    expect(contents).not.toContain('configSnapshot')
+    expect(contents).not.toContain('importOverridesSnapshot')
     for (const [, name] of contents.matchAll(/"#\/components\/schemas\/([^"]+)"/g))
       expect(document.components.schemas).toHaveProperty(name)
   })
@@ -150,7 +336,10 @@ describe('API documentation', () => {
     expect(html).toContain('where[site][equals]')
     expect(html).toContain('/api/assets/ASSET_ID/vulnerabilities')
     expect(html).toContain('/api-docs/openapi.json')
-    expect(html).not.toContain('/api/otter/v1')
+    // This reader is not an administrator: scanner/admin sections are hidden.
+    expect(html).not.toContain('/api/otter/v1/enroll')
+    expect(html).toContain('/api/mcp')
+    expect(html).toContain('/api/health/ready')
     expect((await apiDocs.getApiDocument(payload)).paths?.['/api/assets']).toBeDefined()
   })
 
@@ -189,14 +378,14 @@ describe('API documentation', () => {
       expect(html).not.toContain('Not an inventory method')
 
       const emptyHtml = renderToStaticMarkup(await ApiDocsView(props))
-      expect(emptyHtml).toContain('No inventory endpoints are available in this reference.')
+      expect(emptyHtml).toContain('No endpoints are available in this reference.')
     } finally {
       getApiDocument.mockRestore()
     }
   })
 
-  it('rejects requests for an unconfigured OpenAPI plugin', () => {
-    expect(() => apiDocs.getApiDocument({ config: {} } as Payload)).toThrow(
+  it('rejects requests for an unconfigured OpenAPI plugin', async () => {
+    await expect(apiDocs.getApiDocument({ config: {} } as Payload)).rejects.toThrow(
       'The OpenAPI plugin is not configured.',
     )
   })

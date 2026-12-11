@@ -29,6 +29,33 @@ API and that scanner's own imports. They are not Payload user credentials.
 See the [Otter operator guide](otserver-otter/README.md#managed-controller-operation) for scanner
 installation, credential storage, updates, and troubleshooting.
 
+## Wire routes
+
+Administrators can download the full generated OpenAPI reference from **API documentation** in the
+admin navigation (`GET /api-docs/openapi.json`); it documents every route below with its principal,
+limits, and status codes. Other signed-in users receive only the inventory subset. Scanner routes use
+the machine credential (`Authorization: Otter <token>`); human routes require the Otter Config
+capability (plus same-origin browser checks on writes). The passive-status payload contract below
+remains authoritative for that endpoint.
+
+| Method and path                                                                                      | Principal                                   | Purpose                                                                            |
+| ---------------------------------------------------------------------------------------------------- | ------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `POST /api/otter/v1/enroll`                                                                          | Enrollment token (body, single-use, 15 min) | Exchange token + scanner report for a 365-day machine credential                   |
+| `POST /api/otter/v1/poll`                                                                            | Scanner                                     | Heartbeat + report; returns one run, update, cancellation, passive policy, or idle |
+| `POST /api/otter/v1/passive-status`                                                                  | Scanner                                     | Passive batch report / final acknowledgement                                       |
+| `POST /api/otter/v1/credentials/rotate`                                                              | Scanner                                     | Replace own machine credential                                                     |
+| `POST /api/otter/v1/runs/{id}/start`                                                                 | Scanner (run owner, lease)                  | Mark assigned run running (30-min lease)                                           |
+| `POST /api/otter/v1/runs/{id}/heartbeat`                                                             | Scanner (run owner, lease)                  | Renew lease, report progress                                                       |
+| `POST /api/otter/v1/runs/{id}/finish`                                                                | Scanner (run owner, lease)                  | Report terminal run outcome                                                        |
+| `GET /api/otter/v1/updates/{id}/binary`                                                              | Scanner (own update)                        | Download the assigned signed release                                               |
+| `POST /api/otter/v1/updates/{id}/status`                                                             | Scanner (own update)                        | Report verify/install/failure progress                                             |
+| `POST /api/asset-imports`, `GET /api/asset-imports/{id}`, `POST /api/asset-imports/{id}/retry`       | Scanner (own site) or user                  | Upload and track managed import results                                            |
+| `GET /api/otter/v1/overview`                                                                         | Human                                       | Management UI aggregation                                                          |
+| `GET /api/otter/v1/updates/releases`, `POST /api/otter/v1/updates`                                   | Human                                       | List releases, queue scanner updates                                               |
+| `POST /api/otter/v1/scanners`, `GET /api/otter/v1/scanners/{id}`, `POST …/revoke`, `POST …/reenroll` | Human                                       | Scanner enrollment management                                                      |
+| `GET/POST /api/otter/v1/profiles/{id}/credentials`                                                   | Human                                       | Redacted credential state; encrypted SNMP/OPC UA credential writes                 |
+| `POST /api/otter/v1/runs`, `POST /api/otter/v1/runs/{id}/cancel`                                     | Human                                       | Queue manual runs; cancel (no current client calls cancel)                         |
+
 ## Passive discovery between scans
 
 Capable Otter scanners can listen for receive-only Layer-2 traffic while idle. Passive discovery does

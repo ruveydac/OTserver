@@ -490,8 +490,44 @@ export const OtterReleases: CollectionConfig = {
   labels: { singular: 'Otter release', plural: 'Otter releases' },
   access: { create: adminOnly, delete: () => false, read: adminOnly, update: () => false },
   endpoints: [
-    { path: '/control', method: 'get', handler: otterReleaseControl },
-    { path: '/refresh', method: 'post', handler: refreshOtterReleases },
+    {
+      path: '/control',
+      method: 'get',
+      handler: otterReleaseControl,
+      custom: {
+        openapi: {
+          summary: 'Read Otter release sync status',
+          description:
+            'Administrator-only status of the daily GitHub release import: enablement, last check/sync, version, error, and active job.',
+          security: [{ PayloadToken: [] }],
+          responses: {
+            '200': {
+              description:
+                'Release sync status {enabled,lastCheckedAt,lastSyncedAt,version,error,active,processing}',
+            },
+            '403': { description: 'Administrator access required' },
+          },
+        },
+      },
+    },
+    {
+      path: '/refresh',
+      method: 'post',
+      handler: refreshOtterReleases,
+      custom: {
+        openapi: {
+          summary: 'Queue an Otter release import',
+          description:
+            'Administrator-only. Queues the fenced otter-release-sync-v1 maintenance job (deduplicated while one is pending). Importing releases never assigns scanner updates.',
+          security: [{ PayloadToken: [] }],
+          responses: {
+            '202': { description: 'Job queued ({jobID})' },
+            '403': { description: 'Administrator access required' },
+            '409': { description: 'A release sync is already pending' },
+          },
+        },
+      },
+    },
   ],
   admin: {
     components: { beforeList: ['@/components/OtterReleaseActions'] },

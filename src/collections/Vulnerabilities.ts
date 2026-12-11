@@ -90,11 +90,121 @@ export const VulnerabilityFeeds: CollectionConfig = {
   slug: 'vulnerability-feeds',
   labels: { singular: 'Vulnerability feed', plural: 'Vulnerability feeds' },
   endpoints: [
-    { path: '/control', method: 'get', handler: feedControl },
-    { path: '/refresh', method: 'post', handler: refreshFeeds },
-    { path: '/stop', method: 'post', handler: stopFeeds },
-    { path: '/offline/check', method: 'post', handler: checkOffline },
-    { path: '/offline/import', method: 'post', handler: importOffline },
+    {
+      path: '/control',
+      method: 'get',
+      handler: feedControl,
+      custom: {
+        openapi: {
+          summary: 'Read vulnerability feed status',
+          description:
+            'Administrator-only feed control state: online enablement, automatic update settings, custom CSAF feeds, per-source status, and latest jobs.',
+          security: [{ PayloadToken: [] }],
+          responses: {
+            '200': {
+              description:
+                'Feed control state {onlineEnabled,automaticUpdates,pullIntervalDays,customCsafFeeds,feeds,jobs}',
+            },
+            '403': { description: 'Administrator access required' },
+          },
+        },
+      },
+    },
+    {
+      path: '/refresh',
+      method: 'post',
+      handler: refreshFeeds,
+      custom: {
+        openapi: {
+          summary: 'Queue an online vulnerability feed update',
+          description:
+            'Administrator-only. Queues the fenced vulnerability-feed-sync-v1 job on the maintenance queue (deduplicated while pending). Rejected when OTSERVER_VULNERABILITY_FEEDS=off.',
+          security: [{ PayloadToken: [] }],
+          responses: {
+            '202': { description: 'Job queued ({jobID})' },
+            '403': { description: 'Administrator access required' },
+            '409': { description: 'Online feeds disabled by OTSERVER_VULNERABILITY_FEEDS=off' },
+          },
+        },
+      },
+    },
+    {
+      path: '/stop',
+      method: 'post',
+      handler: stopFeeds,
+      custom: {
+        openapi: {
+          summary: 'Stop active vulnerability feed work',
+          description:
+            'Administrator-only. Cancels pending feed jobs and marks queued or running sources cancelled; already imported records are preserved. Cancellation is not a source failure.',
+          security: [{ PayloadToken: [] }],
+          responses: {
+            '200': { description: 'Counts cancelled ({jobs:n,sources:m})' },
+            '403': { description: 'Administrator access required' },
+          },
+        },
+      },
+    },
+    {
+      path: '/offline/check',
+      method: 'post',
+      handler: checkOffline,
+      custom: {
+        openapi: {
+          summary: 'Check uploaded offline feed files',
+          description:
+            'Administrator-only. Reports coverage of a staged offline selection: present, missing, invalid, and already-imported files.',
+          security: [{ PayloadToken: [] }],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['batchID'],
+                  properties: { batchID: { type: 'string', format: 'uuid' } },
+                },
+              },
+            },
+          },
+          responses: {
+            '200': { description: 'Selection coverage report' },
+            '400': { description: 'Invalid batchID or selection errors' },
+            '403': { description: 'Administrator access required' },
+          },
+        },
+      },
+    },
+    {
+      path: '/offline/import',
+      method: 'post',
+      handler: importOffline,
+      custom: {
+        openapi: {
+          summary: 'Import uploaded offline feed files',
+          description:
+            'Administrator-only. Queues an offline import of the staged selection; missing or invalid files are skipped and reported, valid files are imported. Requires at least one usable file.',
+          security: [{ PayloadToken: [] }],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['batchID'],
+                  properties: { batchID: { type: 'string', format: 'uuid' } },
+                },
+              },
+            },
+          },
+          responses: {
+            '202': { description: 'Job queued ({jobID})' },
+            '400': { description: 'Invalid batchID or no usable file' },
+            '403': { description: 'Administrator access required' },
+          },
+        },
+      },
+    },
   ],
   access: {
     create: () => false,

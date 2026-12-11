@@ -220,16 +220,22 @@ export default buildConfig({
         }),
     }),
     openapi({
-      metadata: { title: 'OTserver API', version: '1.0.0' },
+      metadata: {
+        title: 'OTserver API',
+        version: '1.0.0',
+        description:
+          'REST API at /api for the OTserver inventory, plus the Otter scanner controller, MCP, and operations routes. Administrators receive this full document; other signed-in users receive only the inventory collections, self-service authentication, and health probes. An endpoint in this list is not a grant of permission: the server checks the caller principal (user JWT/API key, Otter machine credential, MCP key, enrollment token) and current site permissions on every request. Credential-bearing schema properties are removed from this document.',
+      },
       openapiVersion: '3.1',
       serve: false,
       filters: {
-        include: ['assets', 'sites', 'asset-classes', 'tags', 'tag-groups', 'asset-imports'],
         includeHidden: true,
-        includeAuth: false,
-        includeCustom: false,
-        includeJobs: false,
-        includeVersions: false,
+        includeSystem: true,
+        includeAuth: true,
+        includeAdminAuth: true,
+        includeCustom: true,
+        includeJobs: true,
+        includeVersions: true,
       },
       extensions: [
         {
@@ -240,82 +246,117 @@ export default buildConfig({
               name: 'Authorization',
               description: 'Use JWT <token> or users API-Key <key>.',
             }
+            document.components!.securitySchemes!.OtterMachine = {
+              type: 'apiKey',
+              in: 'header',
+              name: 'Authorization',
+              description:
+                'Otter <machine-token> for enrolled scanners. Accepted only on /api/otter/v1/* and /api/asset-imports*, bound to the scanner exact site.',
+            }
+            document.components!.securitySchemes!.McpBearer = {
+              type: 'http',
+              scheme: 'bearer',
+              bearerFormat: 'opaque',
+              description:
+                'MCP API key (Authorization: Bearer <key>). Acts as the key owner user; requires MCP enabled in Application settings. Not a REST credential.',
+            }
             const schemas = document.components!.schemas!
-            document.paths!['/api/assets/{id}/vulnerabilities'] = {
-              get: {
-                summary: 'Read asset vulnerability findings',
+            // Config-level custom endpoints are mounted under /api by Payload; the plugin emits them without the prefix.
+            for (const [path, item] of Object.entries(document.paths!)) {
+              if (path.startsWith('/api/')) continue
+              delete document.paths![path]
+              document.paths![`/api${path}`] = item
+            }
+            // Routes the plugin cannot see: the MCP transport and the two Next.js handlers outside /api dispatch.
+            document.paths!['/api/mcp'] = {
+              post: {
+                summary: 'MCP JSON-RPC transport',
                 description:
-                  'Returns open findings and resolved history for an accessible asset and its active installed modules. Dismissed findings are excluded.',
-                security: [{ PayloadToken: [] }],
-                parameters: [
-                  {
-                    name: 'id',
-                    in: 'path',
-                    required: true,
-                    schema: { type: 'string' },
-                    description: 'Asset document ID',
+                  'Model Context Protocol endpoint (JSON-RPC tools/list and tools/call). Enabled per installation in Application settings and checked on every request. Read tools (asset/site find, vulnerability reads, scanner/version/change lists) are on by default per key; write tools (finding updates, asset update, tags, delete to Trash, change update) must be enabled separately on the key and additionally require the key owner current site permissions. Reviewer identity is always the authenticated key owner. The GET twin always answers the JSON-RPC -32000 method-not-allowed stub.',
+                security: [{ McpBearer: [] }],
+                requestBody: {
+                  required: true,
+                  content: {
+                    'application/json': {
+                      schema: {
+                        type: 'object',
+                        description: 'JSON-RPC 2.0 request (initialize, tools/list, tools/call)',
+                      },
+                    },
                   },
-                ],
+                },
+                responses: {
+                  '200': { description: 'JSON-RPC response' },
+                  '401': { description: 'MCP disabled, or missing/invalid MCP key' },
+                },
+              },
+              get: {
+                summary: 'MCP stub (method not allowed)',
+                description:
+                  'Always returns {"jsonrpc":"2.0","error":{"code":-32000,"message":"Method not allowed."},"id":null}. MCP clients must use POST.',
+                responses: { '200': { description: 'JSON-RPC -32000 error stub' } },
+              },
+            }
+            document.paths!['/health/live'] = {
+              get: {
+                summary: 'Liveness probe',
+                description:
+                  'Unauthenticated Next.js route outside /api. Proves the process is up without touching the database. Distinct from GET /api/health/ready.',
                 responses: {
                   '200': {
-                    description: 'Open findings and resolved history',
+                    description: '{alive:true}',
                     content: {
                       'application/json': {
                         schema: {
                           type: 'object',
-                          properties: {
-                            findings: {
-                              type: 'array',
-                              items: {
-                                type: 'object',
-                                properties: {
-                                  assetID: { type: 'string' },
-                                  assetName: { type: 'string' },
-                                  status: { type: 'string', enum: ['unconfirmed', 'confirmed'] },
-                                  assessment: { type: 'string' },
-                                  match: {
-                                    type: 'object',
-                                    properties: {
-                                      cve: { type: 'string' },
-                                      cvssScore: { type: 'number' },
-                                      cvssSeverity: { type: 'string' },
-                                      knownExploited: { type: 'boolean' },
-                                      version: { type: 'string' },
-                                      constraint: { type: 'string' },
-                                    },
-                                  },
-                                },
-                              },
-                            },
-                            resolved: {
-                              type: 'array',
-                              items: {
-                                type: 'object',
-                                properties: {
-                                  assetID: { type: 'string' },
-                                  cve: { type: 'string' },
-                                  decidedAt: { type: 'string', format: 'date-time' },
-                                },
-                              },
-                            },
-                          },
+                          properties: { alive: { type: 'boolean' } },
                         },
                       },
                     },
                   },
-                  '401': { description: 'Authentication required' },
-                  '404': { description: 'Asset not found or not accessible' },
                 },
               },
             }
-            // Relationships can reference collections deliberately omitted from this inventory spec.
+            document.paths!['/api-docs/openapi.json'] = {
+              get: {
+                summary: 'Download this OpenAPI document',
+                description:
+                  'This document, served on demand. Requires an authenticated user (JWT or users API key); Otter scanner and MCP principals are rejected. The plugin default /api/openapi.json and /api/docs endpoints are not exposed (serve:false).',
+                security: [{ PayloadToken: [] }],
+                responses: {
+                  '200': { description: 'OpenAPI 3.1 JSON, Cache-Control: private, no-store' },
+                  '401': { description: 'Authentication required' },
+                },
+              },
+            }
+            // Listing a route is not a grant, but credential field names must not leak through generated schemas.
+            const secretProperty = (name: string) =>
+              /credential|apikey|enrollmenttoken/i.test(name) ||
+              ['hash', 'salt', 'configSnapshot', 'importOverridesSnapshot'].includes(name)
+            const scrub = (node: unknown): void => {
+              if (Array.isArray(node)) return node.forEach(scrub)
+              if (!node || typeof node !== 'object') return
+              const record = node as Record<string, unknown>
+              if (record.properties && typeof record.properties === 'object') {
+                for (const name of Object.keys(record.properties as Record<string, unknown>))
+                  if (secretProperty(name))
+                    delete (record.properties as Record<string, unknown>)[name]
+              }
+              if (Array.isArray(record.required))
+                record.required = record.required.filter(
+                  (name) => typeof name !== 'string' || !secretProperty(name),
+                )
+              Object.values(record).forEach(scrub)
+            }
+            scrub(schemas)
+            // Relationships can reference schemas excluded from this document.
             for (const [, name] of JSON.stringify(document).matchAll(
               /"\$ref":"#\/components\/schemas\/([^"]+)"/g,
             ))
               schemas[name] ??= {
                 type: 'object',
                 additionalProperties: true,
-                description: 'Related document omitted from this inventory reference.',
+                description: 'Related document not detailed in this reference.',
               }
             return document
           },
@@ -324,8 +365,42 @@ export default buildConfig({
     }),
   ],
   endpoints: [
-    { path: '/health/ready', method: 'get', handler: readiness },
-    { path: '/operations', method: 'get', handler: workerDiagnostics },
+    {
+      path: '/health/ready',
+      method: 'get',
+      handler: readiness,
+      custom: {
+        openapi: {
+          summary: 'Readiness probe',
+          description:
+            'Unauthenticated. Checks database reachability via the worker-leases collection. Returns 200 {ready:true} or 503 {ready:false}. Distinct from GET /health/live, which only proves the process is up.',
+          responses: {
+            '200': { description: '{ready:true}' },
+            '503': { description: '{ready:false}' },
+          },
+        },
+      },
+    },
+    {
+      path: '/operations',
+      method: 'get',
+      handler: workerDiagnostics,
+      custom: {
+        openapi: {
+          summary: 'Read worker and queue diagnostics',
+          description:
+            'Administrator-only. Heartbeats, pending/failed counts, and queue age for the imports and maintenance queues, plus vulnerability feed status and the last successful maintenance time.',
+          security: [{ PayloadToken: [] }],
+          responses: {
+            '200': {
+              description:
+                '{queues:[{queue,heartbeatAt,healthy,oldestPendingAt,queueAgeSeconds,pending,failed}],feeds:[{source,lastSyncedAt,status}],lastSuccessfulMaintenanceAt}',
+            },
+            '403': { description: 'Administrator access required' },
+          },
+        },
+      },
+    },
     ...otterEndpoints,
   ],
   admin: {

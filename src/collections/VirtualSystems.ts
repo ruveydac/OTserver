@@ -25,6 +25,41 @@ export const VirtualSystems: CollectionConfig = {
       handler: saveInventoryReview('virtual-systems'),
       method: 'post',
       path: '/:id/inventory-review',
+      custom: {
+        openapi: {
+          summary: 'Save inventory review corrections',
+          description:
+            'Saves reviewed inventory field values for one virtual system. Requires site write access; createRule is always rejected for virtual systems. JSON body up to 512 KiB.',
+          security: [{ PayloadToken: [] }],
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['updatedAt', 'changes'],
+                  properties: {
+                    updatedAt: { type: 'string', format: 'date-time' },
+                    changes: {
+                      type: 'object',
+                      description: 'Allowlisted inventory fields with reviewed values',
+                    },
+                    criticality: { type: ['string', 'null'], description: 'Manual tag ID or null' },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '200': { description: 'Review saved ({saved:true})' },
+            '400': { description: 'Invalid fields, including createRule' },
+            '403': { description: 'Scanner principal or no site write access' },
+            '409': { description: 'Stale updatedAt' },
+            '413': { description: 'Body larger than 512 KiB' },
+          },
+        },
+      },
     },
   ],
   labels: { singular: 'Virtual system', plural: 'Virtual systems' },
