@@ -244,6 +244,8 @@ The scanner-source fallback is low quality. User-entered import overrides are hu
   protected. Internal controller updates use the `otterScannerUpdate` request context.
   `noIoLink` disables IO-Link reads in PROFINET and EtherNet/IP; omit its default `false` from run
   snapshots, and require scanner version 0.18.0 or newer when it is `true`.
+  `noModbusTcp` disables Modbus TCP discovery; omit its default `false` from run snapshots, and
+  require scanner version 0.20.0 or newer when it is `true`.
   Add a versioned migration when introducing a discovery protocol or probe. Backfill only unset
   options to disabled on existing configurations so an upgrade does not expand discovery scope.
   Preserve explicit choices and existing run snapshots. The `20261121_150000_otter_protocol_defaults`

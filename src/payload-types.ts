@@ -1358,7 +1358,7 @@ export interface OtterProfile {
     noLldp?: boolean | null;
     noCdp?: boolean | null;
     /**
-     * Disables safe read-only Modbus TCP FC 0x2B/0x0E device identification on TCP/502.
+     * Disables safe read-only Modbus TCP FC 0x2B/0x0E and FC 0x11 device identification on TCP/502.
      */
     noModbusTcp?: boolean | null;
     /**

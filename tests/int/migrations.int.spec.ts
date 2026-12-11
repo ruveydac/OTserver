@@ -267,7 +267,13 @@ describe('Otter protocol defaults migration', () => {
       const audit = await payload.find({
         collection: 'audit-logs',
         depth: 0,
-        where: { targetCollection: { equals: 'otter-profiles' }, site: { equals: site.id } },
+        where: {
+          and: [
+            { actorName: { equals: 'Versioned migration' } },
+            { targetCollection: { equals: 'otter-profiles' } },
+            { site: { equals: site.id } },
+          ],
+        },
       })
       expect(audit.totalDocs).toBe(2)
       expect(audit.docs).toContainEqual(
@@ -415,6 +421,15 @@ describe('Otter Modbus TCP defaults migration', () => {
       collection: 'otter-scanners',
       data: { name: `Otter Modbus scanner ${randomUUID()}`, site: site.id },
     })
+    const admin = await payload.create({
+      collection: 'users',
+      data: {
+        email: `otter-modbus-migration-${randomUUID()}@example.test`,
+        name: 'Otter Modbus migration admin',
+        password: randomUUID(),
+        role: (await ensureAdminRole(payload)).id,
+      },
+    })
     const profiles = payload.db.collections['otter-profiles'].collection
     const ObjectId = payload.db.connection.base.Types.ObjectId
     const targets = ['192.0.2.1']
@@ -436,6 +451,29 @@ describe('Otter Modbus TCP defaults migration', () => {
       scanner: new ObjectId(scanner.id),
       site: new ObjectId(site.id),
     })
+    const existingRun = await payload.create({
+      collection: 'otter-runs',
+      data: {
+        configSnapshot: { name: 'Legacy snapshot', targets },
+        name: 'Existing run before Modbus migration',
+        scanner: scanner.id,
+        site: site.id,
+        status: 'completed',
+      },
+      overrideAccess: true,
+    })
+    const freshProfile = await payload.create({
+      collection: 'otter-profiles',
+      data: {
+        configuration: { targets },
+        name: 'Fresh Modbus profile',
+        scanner: scanner.id,
+        site: site.id,
+      },
+      overrideAccess: true,
+      user: admin,
+    })
+    expect(freshProfile.configuration).toMatchObject({ noModbusTcp: false })
     const ids = [legacy.insertedId, explicitNull.insertedId, explicitFalse.insertedId]
     try {
       await payload.db.migrate({ migrations: [otterModbusDefaults] as never })
@@ -452,10 +490,46 @@ describe('Otter Modbus TCP defaults migration', () => {
           }),
         ).toMatchObject({ configuration: expected })
       }
+      expect(
+        (
+          await payload.findByID({
+            collection: 'otter-runs',
+            id: existingRun.id,
+            depth: 0,
+          })
+        ).configSnapshot,
+      ).toEqual({ name: 'Legacy snapshot', targets })
+
+      await payload.update({
+        collection: 'otter-profiles',
+        data: { configuration: { targets, noSnmp: true, noModbusTcp: false } },
+        id: String(legacy.insertedId),
+        overrideAccess: true,
+        user: admin,
+      })
+      await otterModbusDefaults.up({
+        payload,
+        req: await createLocalReq({}, payload),
+        session: undefined,
+      } as never)
+      expect(
+        await payload.findByID({
+          collection: 'otter-profiles',
+          id: String(legacy.insertedId),
+          depth: 0,
+        }),
+      ).toMatchObject({ configuration: { targets, noSnmp: true, noModbusTcp: false } })
+
       const audit = await payload.find({
         collection: 'audit-logs',
         depth: 0,
-        where: { targetCollection: { equals: 'otter-profiles' }, site: { equals: site.id } },
+        where: {
+          and: [
+            { actorName: { equals: 'Versioned migration' } },
+            { targetCollection: { equals: 'otter-profiles' } },
+            { site: { equals: site.id } },
+          ],
+        },
       })
       expect(audit.totalDocs).toBe(2)
       expect(audit.docs).toContainEqual(
@@ -476,8 +550,18 @@ describe('Otter Modbus TCP defaults migration', () => {
           },
         }),
       )
+      await expect(
+        otterModbusDefaults.down({
+          payload,
+          req: await createLocalReq({}, payload),
+          session: undefined,
+        } as never),
+      ).rejects.toThrow(/not reversible/i)
     } finally {
+      await payload.delete({ collection: 'otter-runs', id: existingRun.id })
+      await payload.delete({ collection: 'otter-profiles', id: freshProfile.id })
       await profiles.deleteMany({ _id: { $in: ids } })
+      await payload.delete({ collection: 'users', id: admin.id })
       await payload.delete({ collection: 'otter-scanners', id: scanner.id })
       await payload.delete({ collection: 'sites', id: site.id })
     }

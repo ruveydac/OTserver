@@ -317,25 +317,9 @@ const profileFor = async (req: PayloadRequest, id: unknown, scannerID: string) =
   return { configuration, encryptedCredentials: profile.encryptedCredentials, profile }
 }
 
-const supportsNoCdp = (version?: string | null) => {
+const supportsOtterVersion = (version: string | null | undefined, minimum: string) => {
   try {
-    return Boolean(version && compareOtterVersions(version, '0.17.0') >= 0)
-  } catch {
-    return false
-  }
-}
-
-const supportsNoIoLink = (version?: string | null) => {
-  try {
-    return Boolean(version && compareOtterVersions(version, '0.18.0') >= 0)
-  } catch {
-    return false
-  }
-}
-
-const supportsNoModbusTcp = (version?: string | null) => {
-  try {
-    return Boolean(version && compareOtterVersions(version, '0.19.0') >= 0)
+    return Boolean(version && compareOtterVersions(version, minimum) >= 0)
   } catch {
     return false
   }
@@ -369,21 +353,21 @@ const runInput = async (
     throw new APIError('The profile and scanner must belong to the same site.', 400)
   await assertSiteAllowsImports(siteID, req)
   const configSnapshot: Record<string, unknown> = { ...configuration, name: profile.name }
-  if (configSnapshot.noCdp === true && !supportsNoCdp(scanner.version))
+  if (configSnapshot.noCdp === true && !supportsOtterVersion(scanner.version, '0.17.0'))
     throw new APIError(
       'Disabling CDP requires an Otter scanner running version 0.17.0 or newer.',
       400,
     )
   if (configSnapshot.noCdp === false) delete configSnapshot.noCdp
-  if (configSnapshot.noIoLink === true && !supportsNoIoLink(scanner.version))
+  if (configSnapshot.noIoLink === true && !supportsOtterVersion(scanner.version, '0.18.0'))
     throw new APIError(
       'Disabling IO-Link device discovery requires an Otter scanner running version 0.18.0 or newer.',
       400,
     )
   if (configSnapshot.noIoLink === false) delete configSnapshot.noIoLink
-  if (configSnapshot.noModbusTcp === true && !supportsNoModbusTcp(scanner.version))
+  if (configSnapshot.noModbusTcp === true && !supportsOtterVersion(scanner.version, '0.20.0'))
     throw new APIError(
-      'Disabling Modbus TCP requires an Otter scanner running version 0.19.0 or newer.',
+      'Disabling Modbus TCP requires an Otter scanner running version 0.20.0 or newer.',
       400,
     )
   if (configSnapshot.noModbusTcp === false) delete configSnapshot.noModbusTcp

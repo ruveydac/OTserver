@@ -1796,6 +1796,21 @@ describe('Otter management controller', () => {
         id: scannerID!,
         overrideAccess: true,
       })
+      await expect(
+        runOtterNow(
+          await request('/otter/v1/runs', {
+            body: { scannerID, profileID: profile.id },
+            token: `JWT ${login.token}`,
+          }),
+        ),
+      ).rejects.toMatchObject({ status: 400 })
+      await payload.update({
+        collection: 'otter-scanners',
+        context: { otterScannerUpdate: true },
+        data: { version: '0.20.0' },
+        id: scannerID!,
+        overrideAccess: true,
+      })
       const modbusRun = await runOtterNow(
         await request('/otter/v1/runs', {
           body: { scannerID, profileID: profile.id },

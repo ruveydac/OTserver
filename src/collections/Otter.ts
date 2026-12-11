@@ -800,7 +800,7 @@ export const OtterProfiles: CollectionConfig = {
               label: 'Disable Modbus TCP',
               admin: {
                 description:
-                  'Disables safe read-only Modbus TCP FC 0x2B/0x0E device identification on TCP/502.',
+                  'Disables safe read-only Modbus TCP FC 0x2B/0x0E and FC 0x11 device identification on TCP/502.',
               },
             },
             {
