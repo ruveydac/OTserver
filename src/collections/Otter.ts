@@ -490,8 +490,44 @@ export const OtterReleases: CollectionConfig = {
   labels: { singular: 'Otter release', plural: 'Otter releases' },
   access: { create: adminOnly, delete: () => false, read: adminOnly, update: () => false },
   endpoints: [
-    { path: '/control', method: 'get', handler: otterReleaseControl },
-    { path: '/refresh', method: 'post', handler: refreshOtterReleases },
+    {
+      path: '/control',
+      method: 'get',
+      handler: otterReleaseControl,
+      custom: {
+        openapi: {
+          summary: 'Read Otter release sync status',
+          description:
+            'Administrator-only status of the daily GitHub release import: enablement, last check/sync, version, error, and active job.',
+          security: [{ PayloadToken: [] }],
+          responses: {
+            '200': {
+              description:
+                'Release sync status {enabled,lastCheckedAt,lastSyncedAt,version,error,active,processing}',
+            },
+            '403': { description: 'Administrator access required' },
+          },
+        },
+      },
+    },
+    {
+      path: '/refresh',
+      method: 'post',
+      handler: refreshOtterReleases,
+      custom: {
+        openapi: {
+          summary: 'Queue an Otter release import',
+          description:
+            'Administrator-only. Queues the fenced otter-release-sync-v1 maintenance job (deduplicated while one is pending). Importing releases never assigns scanner updates.',
+          security: [{ PayloadToken: [] }],
+          responses: {
+            '202': { description: 'Job queued ({jobID})' },
+            '403': { description: 'Administrator access required' },
+            '409': { description: 'A release sync is already pending' },
+          },
+        },
+      },
+    },
   ],
   admin: {
     components: { beforeList: ['@/components/OtterReleaseActions'] },
@@ -690,7 +726,7 @@ export const OtterProfiles: CollectionConfig = {
               label: 'Disable native IP protocols',
               admin: {
                 description:
-                  'Disables S7, EtherNet/IP, BACnet, FINS, Fox, DNP3, IEC 61850, NetBIOS, SMB, RPC, and OPC UA. ARP, PROFINET, SNMP, LLDP, and CDP are controlled separately.',
+                  'Disables S7, EtherNet/IP, Modbus TCP, BACnet, FINS, Fox, DNP3, IEC 61850, NetBIOS, SMB, RPC, and OPC UA. ARP, PROFINET, SNMP, LLDP, and CDP are controlled separately.',
               },
             },
             {
@@ -757,6 +793,26 @@ export const OtterProfiles: CollectionConfig = {
             { name: 'noSnmp', type: 'checkbox', defaultValue: false, label: 'Disable SNMP' },
             { name: 'noLldp', type: 'checkbox', defaultValue: false, label: 'Disable LLDP' },
             { name: 'noCdp', type: 'checkbox', defaultValue: false, label: 'Disable CDP' },
+            {
+              name: 'noModbusTcp',
+              type: 'checkbox',
+              defaultValue: false,
+              label: 'Disable Modbus TCP',
+              admin: {
+                description:
+                  'Disables safe read-only Modbus TCP FC 0x2B/0x0E and FC 0x11 device identification on TCP/502.',
+              },
+            },
+            {
+              name: 'selfReport',
+              type: 'checkbox',
+              defaultValue: false,
+              label: 'Include scanner host (self-report)',
+              admin: {
+                description:
+                  'Report the local scanner host’s own operating system, hardware, and network adapter details as a high-quality self-report observation. Requires a scanner supporting self-report-v1.',
+              },
+            },
             {
               name: 'adsSourceNetId',
               label: 'ADS source NetID',

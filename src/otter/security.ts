@@ -136,6 +136,8 @@ const configKeys = new Set([
   'noSnmp',
   'noLldp',
   'noCdp',
+  'noModbusTcp',
+  'selfReport',
   'adsSourceNetId',
   'adsTargetNetIds',
   'adsPorts',
@@ -197,7 +199,7 @@ export const validateOtterConfiguration = (input: unknown) => {
   )
     throw new APIError('The source MAC address is invalid.', 400)
 
-  for (const key of ['passiveEnabled', 'passiveIdle'] as const) {
+  for (const key of ['passiveEnabled', 'passiveIdle', 'selfReport'] as const) {
     if (config[key] !== undefined && typeof config[key] !== 'boolean')
       throw new APIError(`${key} must be a boolean.`, 400)
   }

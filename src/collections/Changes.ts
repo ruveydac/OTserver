@@ -326,7 +326,35 @@ export const Changes: CollectionConfig = {
   disableDuplicate: true,
   // Reviewers and assignees can hand off the record immediately; stale saves still fail.
   lockDocuments: false,
-  endpoints: [{ path: '/assignees', method: 'get', handler: changeAssigneeOptions }],
+  endpoints: [
+    {
+      path: '/assignees',
+      method: 'get',
+      handler: changeAssigneeOptions,
+      custom: {
+        openapi: {
+          summary: 'List eligible change assignees for a site',
+          description:
+            'Returns users who can be assigned to a change in the given production line or cell. Change management must be enabled and the site must be writable by the caller.',
+          security: [{ PayloadToken: [] }],
+          parameters: [
+            {
+              name: 'site',
+              in: 'query',
+              required: true,
+              schema: { type: 'string' },
+              description: 'Site ID (24-hex) of the production line or cell',
+            },
+          ],
+          responses: {
+            '200': { description: 'Array of {id,name}' },
+            '400': { description: 'Missing or invalid site parameter' },
+            '403': { description: 'Change management disabled or no site write access' },
+          },
+        },
+      },
+    },
+  ],
   hooks: { beforeOperation: [guardChangeWrite], beforeChange: [updateChange] },
   fields: [
     { name: 'title', type: 'text', required: true, maxLength: 200 },

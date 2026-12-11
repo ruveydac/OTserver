@@ -24,8 +24,10 @@ export type ImportedAsset = {
   description?: string
   gatewayAddress?: string
   hostname?: string
+  hypervisor?: string
   ipAddress?: string
   lastSeen?: string
+  localTimeZone?: string
   location?: string
   macAddress?: string
   identity?: HardwareIdentity
@@ -41,6 +43,7 @@ export type ImportedAsset = {
   networkAdapterVendor?: string
   operatingSystem?: string
   operatingSystemVendor?: string
+  operatingSystemVersion?: string
   osAccuracy?: number
   firmwareVersion?: string
   hardwareVersion?: string
@@ -69,6 +72,7 @@ export const importedProtocols = [
   'other',
   'profinet',
   'profinet-pnio',
+  'self-report',
   'smb',
   's7',
 ] as const

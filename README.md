@@ -104,10 +104,6 @@ Open <http://localhost:3000/admin> and create the first administrator account.
 The named volumes retain the database and uploaded import files.
 For a pinned deployment, replace `latest` with an exact release tag (`X.Y.Z`).
 
-Signed-in users can open **API documentation** from the admin navigation for authentication
-examples, inventory endpoints, and a downloadable OpenAPI specification. The reference stays on
-the OTserver host and is not available to unauthenticated visitors.
-
 MCP is off by default. An administrator can enable it under **Settings > Application settings >
 Enable MCP access**, then create a record under **Settings > MCP keys** for a selected user. Save the
 record before generating its API key on the edit page. Asset/site searches and read tools are

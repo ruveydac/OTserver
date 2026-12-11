@@ -273,7 +273,28 @@ const protectUpload: CollectionBeforeOperationHook = async ({ args, operation, r
 
 export const AssetImports: CollectionConfig = {
   slug: 'asset-imports',
-  endpoints: [{ path: '/:id/retry', method: 'post', handler: retryImport }],
+  endpoints: [
+    {
+      path: '/:id/retry',
+      method: 'post',
+      handler: retryImport,
+      custom: {
+        openapi: {
+          summary: 'Retry a failed queued import',
+          description:
+            'Requeues a failed queued import without re-uploading the file. Requires write access to the import site, or the owning Otter scanner on its exact site. The site must allow imports.',
+          security: [{ PayloadToken: [] }, { OtterMachine: [] }],
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          responses: {
+            '200': { description: 'Retried import document ({doc}) with internal fields stripped' },
+            '403': { description: 'No write access to the import site' },
+            '409': { description: 'Import is not a failed queued import' },
+            '503': { description: 'Queued imports are disabled' },
+          },
+        },
+      },
+    },
+  ],
   indexes: [{ fields: ['executionMode', 'status', 'queuedAt'] }],
   labels: {
     plural: 'Imports',

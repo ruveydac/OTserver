@@ -173,6 +173,13 @@ const exportFile = (localMAC: string, remoteMAC: string) => ({
           raw: { logicalDevices: ['LD0'] },
           warnings: [],
         },
+        {
+          source: 'modbus-tcp',
+          observedAt: '2026-08-10T10:00:28Z',
+          fields: { macAddress: localMAC, protocols: ['modbus-tcp'] },
+          raw: { unitId: 1 },
+          warnings: [],
+        },
       ],
     },
     {
@@ -391,6 +398,7 @@ describe('OTserver Otter importer', () => {
       ['opc-ua', 'medium', ['opc-ua']],
       ['dnp3', 'medium', ['dnp3']],
       ['iec61850', 'medium', ['iec61850']],
+      ['modbus-tcp', 'medium', ['modbus-tcp']],
     ])
     expect(() => parseOTserverOtter(JSON.stringify({ ...file, schemaVersion: 1 }))).toThrow(
       'schemaVersion 2',
@@ -1262,7 +1270,7 @@ describe('OTserver Otter importer', () => {
         gatewayAddress: '192.0.2.1',
         hardwareVersion: 'HW-2',
         ipAddress: '192.0.2.10',
-        lastSeen: '2026-08-10T10:00:27.000Z',
+        lastSeen: '2026-08-10T10:00:28.000Z',
         location: 'Plant1/Line3/Cell2',
         macAddress: localMAC,
         model: 'SIMATIC S7-1500 CPU',
@@ -1279,6 +1287,7 @@ describe('OTserver Otter importer', () => {
           'opc-ua',
           'dnp3',
           'iec61850',
+          'modbus-tcp',
           'smb',
         ],
         serialNumber: 'OPCLAB0001',
@@ -1334,7 +1343,7 @@ describe('OTserver Otter importer', () => {
         pagination: false,
         where: { import: { equals: importID } },
       })
-      expect(observations.docs).toHaveLength(11)
+      expect(observations.docs).toHaveLength(12)
       expect(observations.docs.find(({ source }) => source === 'snmp')?.fields).toMatchObject({
         name: 'sysName Not Set',
       })
@@ -1785,6 +1794,292 @@ describe('OTserver Otter importer', () => {
       if (userID) await payload.delete({ collection: 'users', id: userID })
       if (roleID) await payload.delete({ collection: 'user-roles', id: roleID })
       for (const site of siteIDs) await payload.delete({ collection: 'sites', id: site })
+    }
+  })
+
+  it('imports self-report host observations with high quality, CISA fields, multi-adapter endpoints, and human precedence', async () => {
+    const payload = await getPayload({ config })
+    const admin = await payload.create({
+      collection: 'users',
+      data: {
+        email: `self-report-import-${randomUUID()}@example.test`,
+        name: 'Self-report import admin',
+        password: randomUUID(),
+        role: (await ensureAdminRole(payload)).id,
+      },
+    })
+    const site = await payload.create({
+      collection: 'sites',
+      data: { name: `Self-report site ${randomUUID()}`, type: await siteTypeID(payload) },
+      overrideAccess: false,
+      user: admin,
+    })
+    const primaryMAC = randomMAC()
+    const secondaryMAC = randomMAC()
+    const observedAt = '2026-12-11T12:00:00Z'
+    const selfReportExport = {
+      format: 'otserver-scan',
+      schemaVersion: 2,
+      scanner: { name: 'OTserver Otter', version: '0.20.0' },
+      scan: {
+        id: randomUUID(),
+        startedAt: observedAt,
+        finishedAt: '2026-12-11T12:00:05Z',
+        targets: ['192.0.2.0/24'],
+        interface: {
+          id: 'eth0',
+          name: 'eth0',
+          macAddress: primaryMAC,
+          addresses: ['192.0.2.50/24'],
+        },
+      },
+      devices: [
+        {
+          macAddress: primaryMAC,
+          macAddresses: [primaryMAC, secondaryMAC],
+          ipAddresses: ['192.0.2.50', '198.51.100.10'],
+          interfaces: [
+            {
+              key: 'self:eth0',
+              source: 'self-report',
+              name: 'eth0',
+              description: 'Primary control adapter',
+              macAddress: primaryMAC,
+              ipAddresses: ['192.0.2.50'],
+              operStatus: 'up',
+              mtu: 1500,
+            },
+            {
+              key: 'self:eth1',
+              source: 'self-report',
+              name: 'eth1',
+              description: 'Secondary telemetry adapter',
+              macAddress: secondaryMAC,
+              ipAddresses: ['198.51.100.10'],
+              operStatus: 'up',
+              mtu: 1500,
+            },
+          ],
+          ports: [],
+          observations: [
+            {
+              source: 'arp',
+              observedAt: '2026-12-11T11:59:59Z',
+              ipAddress: '192.0.2.50',
+              macAddress: primaryMAC,
+              fields: {
+                macAddress: primaryMAC,
+                operatingSystem: 'Guessed Linux',
+                osAccuracy: 60,
+                protocols: ['other'],
+                vendor: 'ARP OUI Vendor',
+              },
+              raw: { ouiVendor: 'ARP OUI Vendor' },
+              warnings: [],
+            },
+            {
+              source: 'self-report',
+              observedAt,
+              ipAddress: '192.0.2.50',
+              macAddress: primaryMAC,
+              fields: {
+                description: 'Linux x86_64 host',
+                firmwareVersion: '1.14.2',
+                gatewayAddress: '192.0.2.1',
+                hardwareVersion: 'Rev B',
+                hostname: 'ot-scanner-01.plant.local',
+                hypervisor: 'KVM',
+                ipAddress: '192.0.2.50',
+                lastSeen: observedAt,
+                localTimeZone: 'Europe/Berlin',
+                macAddress: primaryMAC,
+                model: 'IPC427E',
+                name: 'ot-scanner-01',
+                networkAdapterVendor: 'Intel Corporation',
+                networkMask: '255.255.255.0',
+                operatingSystem: 'Ubuntu 24.04.1 LTS',
+                operatingSystemVendor: 'Canonical',
+                operatingSystemVersion: '24.04.1 (Linux 6.8.0)',
+                osAccuracy: 100,
+                partNumber: '6AG4141-5BC30-0FA0',
+                productFamily: 'SIMATIC IPC',
+                protocols: ['self-report'],
+                serialNumber: 'SN-HOST-0001',
+                status: 'online',
+                vendor: 'Siemens AG',
+              },
+              raw: {
+                architecture: 'x86_64',
+                biosVendor: 'Siemens',
+                kernelVersion: '6.8.0',
+              },
+              warnings: [],
+            },
+          ],
+        },
+      ],
+      links: [],
+      unresolved: [],
+      warnings: [],
+      errors: [],
+    }
+    const ajv = new Ajv2020({
+      allErrors: true,
+      allowUnionTypes: true,
+      strict: true,
+      strictRequired: false,
+    })
+    addFormats(ajv)
+    const validate = ajv.compile(
+      JSON.parse(await readFile('otserver-otter/contracts/otserver-scan-v2.schema.json', 'utf8')),
+    )
+    expect(validate(selfReportExport)).toBe(true)
+
+    const parsed = parseOTserverOtter(JSON.stringify(selfReportExport))
+    expect(parsed.assets).toHaveLength(1)
+    expect(parsed.assets[0].identity).toBeUndefined()
+    expect(parsed.assets[0].observations?.map(({ quality, source }) => [source, quality])).toEqual([
+      ['arp', 'medium'],
+      ['self-report', 'high'],
+    ])
+
+    let importID: string | undefined
+    let secondImportID: string | undefined
+    try {
+      const payloadData = Buffer.from(JSON.stringify(selfReportExport))
+      const imported = await payload.create({
+        collection: 'asset-imports',
+        data: {
+          assetOverrides: { assetOwner: 'OT Operations' },
+          site: site.id,
+          source: 'otserver-otter',
+          sourceVersion: '0.20.0',
+          status: 'pending',
+        },
+        file: {
+          data: payloadData,
+          mimetype: 'application/json',
+          name: 'self-report.json',
+          size: payloadData.length,
+        },
+        overrideAccess: false,
+        user: admin,
+      })
+      importID = imported.id
+      expect(imported).toMatchObject({ status: 'completed', createdAssets: 1, updatedAssets: 0 })
+
+      const assets = await payload.find({
+        collection: 'assets',
+        depth: 0,
+        pagination: false,
+        where: { site: { equals: site.id } },
+      })
+      expect(assets.docs).toHaveLength(1)
+      const host = assets.docs[0]
+      expect(host).toMatchObject({
+        assetOwner: 'OT Operations',
+        description: 'Linux x86_64 host',
+        firmwareVersion: '1.14.2',
+        gatewayAddress: '192.0.2.1',
+        hardwareVersion: 'Rev B',
+        hostname: 'ot-scanner-01.plant.local',
+        hypervisor: 'KVM',
+        ipAddress: '192.0.2.50',
+        localTimeZone: 'Europe/Berlin',
+        macAddress: primaryMAC,
+        model: 'IPC427E',
+        name: 'ot-scanner-01',
+        networkAdapterVendor: 'Intel Corporation',
+        networkMask: '255.255.255.0',
+        operatingSystem: 'Ubuntu 24.04.1 LTS',
+        operatingSystemVendor: 'Canonical',
+        operatingSystemVersion: '24.04.1 (Linux 6.8.0)',
+        osAccuracy: 100,
+        partNumber: '6AG4141-5BC30-0FA0',
+        productFamily: 'SIMATIC IPC',
+        protocols: ['other', 'self-report'],
+        serialNumber: 'SN-HOST-0001',
+        status: 'online',
+        vendor: 'Siemens AG',
+      })
+      expect(host.networkMACs?.map(({ address }) => address).sort()).toEqual(
+        [primaryMAC, secondaryMAC].sort(),
+      )
+      expect(host.networkAddresses?.map(({ address }) => address).sort()).toEqual([
+        '192.0.2.50',
+        '198.51.100.10',
+      ])
+      expect(host.fieldProvenance).toMatchObject({
+        assetOwner: { quality: 'human', source: 'human' },
+        hostname: { quality: 'high', source: 'self-report' },
+        operatingSystem: { quality: 'high', source: 'self-report' },
+        vendor: { quality: 'high', source: 'self-report' },
+      })
+
+      // SMBIOS serial must remain descriptive and never auto-mint an asset-identifier key.
+      const identifiers = await payload.find({
+        collection: 'asset-identifiers',
+        depth: 0,
+        where: { asset: { equals: host.id } },
+      })
+      expect(identifiers.totalDocs).toBe(0)
+
+      // Human edits must outrank subsequent high-quality self-report imports.
+      await payload.update({
+        collection: 'assets',
+        id: host.id,
+        data: { hostname: 'human-pinned-host.plant.local' },
+        overrideAccess: false,
+        user: admin,
+      })
+      const updatedExport = structuredClone(selfReportExport)
+      updatedExport.scan.id = randomUUID()
+      updatedExport.devices[0].observations[1].observedAt = '2026-12-11T12:05:00Z'
+      updatedExport.devices[0].observations[1].fields.lastSeen = '2026-12-11T12:05:00Z'
+      updatedExport.devices[0].observations[1].fields.hostname = 'overwritten-host.plant.local'
+      updatedExport.devices[0].observations[1].fields.operatingSystemVersion =
+        '24.04.2 (Linux 6.8.1)'
+      const secondData = Buffer.from(JSON.stringify(updatedExport))
+      const secondImport = await payload.create({
+        collection: 'asset-imports',
+        data: {
+          site: site.id,
+          source: 'otserver-otter',
+          sourceVersion: '0.20.0',
+          status: 'pending',
+        },
+        file: {
+          data: secondData,
+          mimetype: 'application/json',
+          name: 'self-report-2.json',
+          size: secondData.length,
+        },
+        overrideAccess: false,
+        user: admin,
+      })
+      secondImportID = secondImport.id
+      const refreshed = await payload.findByID({ collection: 'assets', id: host.id, depth: 0 })
+      expect(refreshed.hostname).toBe('human-pinned-host.plant.local')
+      expect(refreshed.operatingSystemVersion).toBe('24.04.2 (Linux 6.8.1)')
+    } finally {
+      for (const id of [secondImportID, importID]) {
+        if (!id) continue
+        await payload.delete({
+          collection: 'asset-observations',
+          overrideAccess: true,
+          where: { import: { equals: id } },
+        })
+        await payload.delete({ collection: 'asset-imports', id })
+      }
+      const assets = await payload.find({
+        collection: 'assets',
+        depth: 0,
+        pagination: false,
+        where: { site: { equals: site.id } },
+      })
+      for (const asset of assets.docs) await payload.delete({ collection: 'assets', id: asset.id })
+      await payload.delete({ collection: 'sites', id: site.id })
+      await payload.delete({ collection: 'users', id: admin.id })
     }
   })
 })
