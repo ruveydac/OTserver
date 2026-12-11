@@ -6,30 +6,26 @@ import type { Payload } from 'payload'
 const userVisiblePath =
   /^\/api\/(assets|sites|asset-classes|tags|tag-groups|asset-imports)(\/|$)|^\/api\/users\/(login|logout|me|access|refresh-token|forgot-password|reset-password|unlock)$|^\/api\/health\/ready$|^\/health\/live$|^\/api-docs\/openapi\.json$/
 
-export const getApiDocument = async (payload: Payload, isAdmin = false) => {
-  const options = payload.config.custom?.['@seshuk/payload-plugin-openapi']
-  if (!options) throw new Error('The OpenAPI plugin is not configured.')
-  const document = (await buildOpenApiDocument({ payload, options })) as {
-    paths?: Record<string, unknown>
-    components?: {
-      schemas?: Record<string, unknown>
-      securitySchemes?: Record<string, unknown>
-    }
+type OpenApiDocument = {
+  paths?: Record<string, unknown>
+  components?: {
+    schemas?: Record<string, unknown>
+    securitySchemes?: Record<string, unknown>
   }
-  if (isAdmin) return document
+}
 
-  for (const path of Object.keys(document.paths || {}))
-    if (!userVisiblePath.test(path)) delete document.paths![path]
+export const filterUserApiDocument = <T extends OpenApiDocument>(document: T): T => {
+  const paths = document.paths || {}
+  for (const path of Object.keys(paths)) if (!userVisiblePath.test(path)) delete paths[path]
 
   const usedSchemes = new Set(
-    [
-      ...JSON.stringify(document.paths || {}).matchAll(
-        /"(PayloadToken|OtterMachine|McpBearer)":\[\]/g,
-      ),
-    ].map(([, name]) => name),
+    [...JSON.stringify(paths).matchAll(/"(PayloadToken|OtterMachine|McpBearer)":\[\]/g)].map(
+      ([, name]) => name,
+    ),
   )
-  for (const name of Object.keys(document.components?.securitySchemes || {}))
-    if (!usedSchemes.has(name)) delete document.components!.securitySchemes![name]
+  const securitySchemes = document.components?.securitySchemes || {}
+  for (const name of Object.keys(securitySchemes))
+    if (!usedSchemes.has(name)) delete securitySchemes[name]
 
   // Prune schemas of filtered-out collections so nothing but referenced schemas survives.
   const referenced = new Set(
@@ -37,8 +33,15 @@ export const getApiDocument = async (payload: Payload, isAdmin = false) => {
       ([, name]) => name,
     ),
   )
-  for (const name of Object.keys(document.components?.schemas || {}))
-    if (!referenced.has(name)) delete document.components!.schemas![name]
+  const schemas = document.components?.schemas || {}
+  for (const name of Object.keys(schemas)) if (!referenced.has(name)) delete schemas[name]
 
   return document
+}
+
+export const getApiDocument = async (payload: Payload, isAdmin = false) => {
+  const options = payload.config.custom?.['@seshuk/payload-plugin-openapi']
+  if (!options) throw new Error('The OpenAPI plugin is not configured.')
+  const document = (await buildOpenApiDocument({ payload, options })) as OpenApiDocument
+  return isAdmin ? document : filterUserApiDocument(document)
 }

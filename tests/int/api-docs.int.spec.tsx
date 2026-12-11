@@ -324,7 +324,7 @@ describe('API documentation', () => {
       await ApiDocsView({
         payload,
         initPageResult: {
-          req: { user },
+          req: { user, payload, context: {} },
           permissions: {},
           visibleEntities: { collections: [], globals: [] },
         },
@@ -338,9 +338,27 @@ describe('API documentation', () => {
     expect(html).toContain('/api-docs/openapi.json')
     // This reader is not an administrator: scanner/admin sections are hidden.
     expect(html).not.toContain('/api/otter/v1/enroll')
+    expect(html).not.toContain('Administrator maintenance')
     expect(html).toContain('/api/mcp')
     expect(html).toContain('/api/health/ready')
     expect((await apiDocs.getApiDocument(payload)).paths?.['/api/assets']).toBeDefined()
+
+    const adminUser = await payload.findByID({ collection: 'users', id: adminUserID })
+    const adminHtml = renderToStaticMarkup(
+      await ApiDocsView({
+        payload,
+        initPageResult: {
+          req: { user: adminUser, payload, context: {} },
+          permissions: {},
+          visibleEntities: { collections: [], globals: [] },
+        },
+      } as never),
+    )
+    expect(adminHtml).toContain('Otter scanner API')
+    expect(adminHtml).toContain('/api/otter/v1/enroll')
+    expect(adminHtml).toContain('Administrator maintenance')
+    expect(adminHtml).toContain('/api/device-catalog/import')
+    expect(apiDocs.filterUserApiDocument({})).toEqual({})
   })
 
   it('handles missing operation metadata and an empty OpenAPI paths object', async () => {
