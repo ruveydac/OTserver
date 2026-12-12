@@ -126,29 +126,440 @@ export const Assets: CollectionConfig = {
   },
   defaultSort: 'name',
   endpoints: [
-    { handler: confirmAssetClass, method: 'post', path: '/:id/confirm-class' },
-    { handler: saveInventoryReview('assets'), method: 'post', path: '/:id/inventory-review' },
-    { handler: identityAction, method: 'post', path: '/:id/identity' },
-    { handler: vulnerabilityReviewAction, method: 'post', path: '/:id/vulnerability-review' },
-    { handler: assetVulnerabilitiesEndpoint, method: 'get', path: '/:id/vulnerabilities' },
-    { handler: bulkManualAssetTags, method: 'post', path: '/bulk-tags' },
-    { handler: migrateIdentity, method: 'post', path: '/migrate-identity' },
+    {
+      handler: confirmAssetClass,
+      method: 'post',
+      path: '/:id/confirm-class',
+      custom: {
+        openapi: {
+          summary: 'Confirm asset class manually',
+          description:
+            'Marks the current asset class as a human-confirmed choice. Requires a non-scanner user with site write access; the updatedAt query parameter is required for optimistic concurrency.',
+          security: [{ PayloadToken: [] }],
+          parameters: [
+            { name: 'id', in: 'path', required: true, schema: { type: 'string' } },
+            {
+              name: 'updatedAt',
+              in: 'query',
+              required: true,
+              schema: { type: 'string', format: 'date-time' },
+              description: 'The updatedAt value read with the asset',
+            },
+          ],
+          responses: {
+            '200': { description: 'Class confirmed ({confirmed:true})' },
+            '400': { description: 'Missing updatedAt or no class assigned' },
+            '403': { description: 'Scanner principal or no site write access' },
+            '409': { description: 'Stale updatedAt (asset changed since read)' },
+          },
+        },
+      },
+    },
+    {
+      handler: saveInventoryReview('assets'),
+      method: 'post',
+      path: '/:id/inventory-review',
+      custom: {
+        openapi: {
+          summary: 'Save inventory review corrections',
+          description:
+            'Saves reviewed inventory field values for one asset. Requires site write access; createRule additionally requires administrator access. JSON body up to 512 KiB.',
+          security: [{ PayloadToken: [] }],
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['updatedAt', 'changes'],
+                  properties: {
+                    updatedAt: { type: 'string', format: 'date-time' },
+                    changes: {
+                      type: 'object',
+                      description: 'Allowlisted inventory fields with reviewed values',
+                    },
+                    criticality: { type: ['string', 'null'], description: 'Manual tag ID or null' },
+                    createRule: {
+                      type: 'boolean',
+                      description: 'Admin only; must be true if sent',
+                    },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '200': { description: 'Review saved ({saved:true})' },
+            '400': { description: 'Invalid fields or rule values' },
+            '403': {
+              description: 'Scanner principal, no site write access, or non-admin createRule',
+            },
+            '409': { description: 'Stale updatedAt' },
+            '413': { description: 'Body larger than 512 KiB' },
+            '415': { description: 'Content-Type is not application/json' },
+          },
+        },
+      },
+    },
+    {
+      handler: identityAction,
+      method: 'post',
+      path: '/:id/identity',
+      custom: {
+        openapi: {
+          summary: 'Perform a hardware identity action',
+          description:
+            'Merge, split, replace, retire, restore, transfer, or close an endpoint on a physical asset. Requires write access to the source site and, for transfer, the destination site. Identity relationships stay within one site.',
+          security: [{ PayloadToken: [] }],
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['action', 'reason'],
+                  properties: {
+                    action: {
+                      type: 'string',
+                      enum: [
+                        'merge',
+                        'split',
+                        'replace',
+                        'retire',
+                        'restore',
+                        'transfer',
+                        'close-endpoint',
+                      ],
+                    },
+                    reason: { type: 'string', maxLength: 2000 },
+                    target: { type: 'string', description: 'Target asset ID (merge/replace)' },
+                    site: { type: 'string', description: 'Destination site ID (transfer)' },
+                    endpoints: { type: 'array', description: 'Endpoint IDs (split)' },
+                    identifiers: { type: 'array', description: 'Identifier IDs (split)' },
+                    endpoint: { type: 'string', description: 'Endpoint ID (close-endpoint)' },
+                    name: { type: 'string' },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '200': { description: 'Action applied ({asset,target,action})' },
+            '400': { description: 'Invalid action, same-site violation, or missing fields' },
+            '401': { description: 'Authentication required' },
+            '403': { description: 'No write access to source or destination site' },
+            '409': {
+              description: 'Serial or vulnerability-review conflict, installed modules on transfer',
+            },
+          },
+        },
+      },
+    },
+    {
+      handler: vulnerabilityReviewAction,
+      method: 'post',
+      path: '/:id/vulnerability-review',
+      custom: {
+        openapi: {
+          summary: 'Record a vulnerability review decision',
+          description:
+            'Confirms, dismisses, resolves, or reopens one CVE finding, or creates a draft change from a confirmed finding. Requires a users-collection principal (never a scanner) with site write access, the current revision, and a rationale. Decisions are stored per asset and canonical CVE and are never auto-dismissed.',
+          security: [{ PayloadToken: [] }],
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['action', 'cve', 'revision'],
+                  properties: {
+                    action: {
+                      type: 'string',
+                      enum: ['confirm', 'dismiss', 'resolve', 'reopen', 'create-change'],
+                    },
+                    cve: { type: 'string', description: 'Canonical CVE ID' },
+                    revision: { type: 'integer', minimum: 0 },
+                    rationale: { type: 'string', maxLength: 4000 },
+                    disposition: {
+                      type: 'string',
+                      enum: ['false-positive', 'not-applicable'],
+                      description: 'Dismiss only',
+                    },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '200': { description: 'Saved review object' },
+            '400': { description: 'Invalid action, CVE, revision, or fields' },
+            '401': { description: 'Authentication required' },
+            '403': {
+              description: 'Scanner principal, no site write access, or change prerequisites unmet',
+            },
+            '409': { description: 'Stale revision, illegal transition, or merged asset' },
+          },
+        },
+      },
+    },
+    {
+      handler: assetVulnerabilitiesEndpoint,
+      method: 'get',
+      path: '/:id/vulnerabilities',
+      custom: {
+        openapi: {
+          summary: 'Read asset vulnerability findings',
+          description:
+            'Returns open and potential findings and resolved history for an accessible asset and its active installed modules. Dismissed findings are excluded. Passive catalog evidence, not a device test.',
+          security: [{ PayloadToken: [] }],
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          responses: {
+            '200': {
+              description: 'Open findings, potential matches, and resolved history',
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    properties: {
+                      findings: {
+                        type: 'array',
+                        items: {
+                          type: 'object',
+                          properties: {
+                            assetID: { type: 'string' },
+                            assetName: { type: 'string' },
+                            status: { type: 'string', enum: ['unconfirmed', 'confirmed'] },
+                            assessment: { type: 'string' },
+                            match: {
+                              type: 'object',
+                              properties: {
+                                cve: { type: 'string' },
+                                cvssScore: { type: 'number' },
+                                cvssSeverity: { type: 'string' },
+                                knownExploited: { type: 'boolean' },
+                                version: { type: 'string' },
+                                constraint: { type: 'string' },
+                              },
+                            },
+                          },
+                        },
+                      },
+                      potential: { type: 'array', items: { type: 'object' } },
+                      resolved: {
+                        type: 'array',
+                        items: {
+                          type: 'object',
+                          properties: {
+                            assetID: { type: 'string' },
+                            cve: { type: 'string' },
+                            decidedAt: { type: 'string', format: 'date-time' },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+            '401': { description: 'Authentication required (users principal, not a scanner)' },
+            '404': { description: 'Asset not found or not accessible' },
+          },
+        },
+      },
+    },
+    {
+      handler: bulkManualAssetTags,
+      method: 'post',
+      path: '/bulk-tags',
+      custom: {
+        openapi: {
+          summary: 'Bulk add or remove manual tags',
+          description:
+            'Adds or removes manual tags on up to 200 assets in one transaction. Requires a non-scanner user with write access to every asset site. JSON body up to 128 KiB.',
+          security: [{ PayloadToken: [] }],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['assetIDs', 'tagIDs', 'action'],
+                  properties: {
+                    assetIDs: {
+                      type: 'array',
+                      minItems: 1,
+                      maxItems: 200,
+                      items: { type: 'string' },
+                    },
+                    tagIDs: {
+                      type: 'array',
+                      minItems: 1,
+                      maxItems: 100,
+                      items: { type: 'string' },
+                    },
+                    action: { type: 'string', enum: ['add', 'remove'] },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '200': { description: 'Updated ({updated:n})' },
+            '400': { description: 'Invalid, empty, or duplicate ID lists or action' },
+            '403': { description: 'Scanner principal or missing write access to an asset site' },
+            '413': { description: 'Body larger than 128 KiB' },
+            '415': { description: 'Content-Type is not application/json' },
+          },
+        },
+      },
+    },
+    {
+      handler: migrateIdentity,
+      method: 'post',
+      path: '/migrate-identity',
+      custom: {
+        openapi: {
+          summary: 'Run the legacy identity migration page',
+          description:
+            'Administrator-only resumable migration of legacy asset identity data, 100 assets per page. Without apply:true the response is a dry run.',
+          security: [{ PayloadToken: [] }],
+          requestBody: {
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    page: { type: 'integer', minimum: 1 },
+                    apply: {
+                      type: 'boolean',
+                      description: 'Must be true to write; omitted is a dry run',
+                    },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '200': {
+              description:
+                'Dry-run page ({dryRun,page,totalDocs,hasNextPage,assets}) or applied page ({page,migrated,hasNextPage})',
+            },
+            '403': { description: 'Administrator access required' },
+          },
+        },
+      },
+    },
     {
       handler: exportAssetsCSV,
       method: 'get',
       path: '/export-csv',
+      custom: {
+        openapi: {
+          summary: 'Export assets as CSV (diagnostic)',
+          description:
+            'Streams the schema-dependent diagnostic asset CSV for assets readable in your sites. Accepts Payload where[...] query parameters.',
+          security: [{ PayloadToken: [] }],
+          responses: {
+            '200': {
+              description: 'text/csv download (assets-diagnostic-<date>.csv)',
+              content: { 'text/csv': { schema: { type: 'string', format: 'binary' } } },
+            },
+          },
+        },
+      },
     },
-    { handler: exportInventoryCSV, method: 'get', path: '/export-inventory-csv' },
-    { handler: exportVulnerabilitiesCSV, method: 'get', path: '/export-vulnerabilities-csv' },
+    {
+      handler: exportInventoryCSV,
+      method: 'get',
+      path: '/export-inventory-csv',
+      custom: {
+        openapi: {
+          summary: 'Export CISA inventory as CSV',
+          description:
+            'Streams the CISA inventory CSV (42 columns) for accessible active assets and, with includeVirtual=true, virtual systems. Accepts Payload where[...] query parameters; includeVirtual cannot be combined with search.',
+          security: [{ PayloadToken: [] }],
+          parameters: [
+            {
+              name: 'includeVirtual',
+              in: 'query',
+              schema: { type: 'string', enum: ['true'] },
+              description: 'Include virtual systems',
+            },
+          ],
+          responses: {
+            '200': {
+              description: 'text/csv download (inventory-cisa.csv)',
+              content: { 'text/csv': { schema: { type: 'string', format: 'binary' } } },
+            },
+            '400': { description: 'includeVirtual combined with search' },
+          },
+        },
+      },
+    },
+    {
+      handler: exportVulnerabilitiesCSV,
+      method: 'get',
+      path: '/export-vulnerabilities-csv',
+      custom: {
+        openapi: {
+          summary: 'Export asset vulnerabilities as CSV',
+          description:
+            'Per-finding CSV with catalog fields, match and review evidence, KEV action and due date, advisory URLs, and linked change. Requires a users principal with site read access.',
+          security: [{ PayloadToken: [] }],
+          responses: {
+            '200': {
+              description: 'text/csv download (asset-vulnerabilities-<date>.csv)',
+              content: { 'text/csv': { schema: { type: 'string', format: 'binary' } } },
+            },
+            '403': { description: 'Scanner principal or no site read access' },
+            '500': { description: 'Report URL unavailable' },
+          },
+        },
+      },
+    },
     {
       handler: exportVulnerabilityManagementCSV,
       method: 'get',
       path: '/export-vulnerability-management-csv',
+      custom: {
+        openapi: {
+          summary: 'Export vulnerability management report as CSV',
+          description:
+            'Findings grouped by CVE, matched vendor/product, and affected-version criteria with current decision counts. Requires a users principal with site read access.',
+          security: [{ PayloadToken: [] }],
+          responses: {
+            '200': {
+              description: 'text/csv download (vulnerability-management-<date>.csv)',
+              content: { 'text/csv': { schema: { type: 'string', format: 'binary' } } },
+            },
+            '403': { description: 'Scanner principal or no site read access' },
+            '413': { description: 'At least 10,000 groups' },
+          },
+        },
+      },
     },
     {
       handler: exportVulnerabilityAuditCSV,
       method: 'get',
       path: '/export-vulnerability-audit-csv',
+      custom: {
+        openapi: {
+          summary: 'Export vulnerability audit timeline as CSV',
+          description:
+            'Immutable site-scoped review decision timeline (confirm, dismiss, resolve, reopen, create-change) with linked change IDs. Requires a users principal with site read access.',
+          security: [{ PayloadToken: [] }],
+          responses: {
+            '200': {
+              description: 'text/csv download (vulnerability-audit-<date>.csv)',
+              content: { 'text/csv': { schema: { type: 'string', format: 'binary' } } },
+            },
+            '403': { description: 'Scanner principal or no site read access' },
+          },
+        },
+      },
     },
   ],
   fields: [
@@ -463,6 +874,7 @@ export const Assets: CollectionConfig = {
         { label: 'PROFINET', value: 'profinet' },
         { label: 'PROFINET PNIO', value: 'profinet-pnio' },
         { label: 'OPC UA', value: 'opc-ua' },
+        { label: 'Self-report', value: 'self-report' },
         { label: 'SMB', value: 'smb' },
         { label: 'S7', value: 's7' },
         { label: 'Other', value: 'other' },

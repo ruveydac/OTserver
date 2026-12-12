@@ -1,5 +1,6 @@
 import { APIError, type Payload, type PayloadRequest } from 'payload'
 import { createHash } from 'node:crypto'
+import { safeFailure } from '../jobs/errors'
 import { emptyCatalog, createCatalogMatcher, type Catalog } from './catalog'
 
 export const catalogRevision = (data: Catalog) =>
@@ -45,10 +46,22 @@ export const activeCatalog = async (
   const data = stored.catalog as unknown as Catalog
   if (catalogRevision(data) !== stored.revision)
     throw new APIError('Device catalog checksum mismatch.', 503)
+  let match: ActiveCatalog['match']
+  try {
+    match = createCatalogMatcher(data, stored.revision)
+  } catch (error) {
+    // A stored catalog with invalid rules must not break asset writes; serve the empty matcher until it is re-imported.
+    payload.logger.warn({
+      event: 'device-catalog.invalid-rules',
+      revision: stored.revision,
+      error: safeFailure(error),
+    })
+    match = createCatalogMatcher(emptyCatalog, stored.revision)
+  }
   const result = {
     catalog: data,
     revision: stored.revision,
-    match: createCatalogMatcher(data, stored.revision),
+    match,
   }
   cache.set(payload, result)
   return result

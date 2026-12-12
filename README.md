@@ -8,9 +8,9 @@ Native OT discovery · Quality-aware inventory · Site-scoped access · Immutabl
 
 [![Website](https://img.shields.io/badge/otserver.org-111111?logo=firefoxbrowser&logoColor=white)](https://otserver.org)
 [![Next.js](https://img.shields.io/badge/Next.js-000000?logo=nextdotjs&logoColor=white)](https://nextjs.org/)
-[![codecov](https://codecov.io/gh/ruveydac/OTserver/graph/badge.svg)](https://codecov.io/gh/ruveydac/OTserver)
+[![codecov](https://codecov.io/gh/OTserverOtter/OTserver/graph/badge.svg)](https://codecov.io/gh/OTserverOtter/OTserver)
 [![MongoDB](https://img.shields.io/badge/MongoDB-001E2B?logo=mongodb&logoColor=47A248)](https://www.mongodb.com/)
-[![Rust](https://img.shields.io/badge/Otter-Rust-000000?logo=rust&logoColor=white)](https://github.com/ruveydac/otserver-otter)
+[![Rust](https://img.shields.io/badge/Otter-Rust-000000?logo=rust&logoColor=white)](https://github.com/OTserverOtter/OTserver-otter)
 [![AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENCE.md)
 
 [Quick start](#quick-start) · [Features](#what-you-can-do) · [Otter](#discovery-with-otserver-otter) · [Development](#development-and-technical-guidance)
@@ -23,7 +23,7 @@ Self-hosted asset management for operational technology (OT) networks.
 
 OTserver helps you keep track of industrial devices, where they are installed, and how they
 change over time. Add assets manually or import discovery results from
-[OTserver Otter](https://github.com/ruveydac/otserver-otter), Siemens PRONETA, or Nmap.
+[OTserver Otter](https://github.com/OTserverOtter/OTserver-otter), Siemens PRONETA, or Nmap.
 
 ![OTserver asset management dashboard](public/asset-details.webp)
 
@@ -36,6 +36,8 @@ change over time. Add assets manually or import discovery results from
 - Combine discovery results while preserving manual edits and the source of each value.
 - Search and filter assets, inspect topology, and review an immutable change history.
 - Enroll Otter scanners, configure discovery, schedule scans, and review results centrally.
+- Listen for bounded, receive-only Otter observations between managed scans and apply them as
+  audited inventory evidence.
 - Find and review potential vulnerability matches using recorded device metadata and local catalogs.
   Confirm, dismiss, resolve, and reopen findings without probing devices; changed matching criteria
   flag confirmed findings for review.
@@ -47,7 +49,7 @@ With Docker Engine and Compose installed, save this as `compose.yaml`:
 ```yaml
 services:
   otserver:
-    image: ghcr.io/ruveydac/otserver:latest
+    image: ghcr.io/otserverotter/otserver:latest
     restart: unless-stopped
     ports:
       - '3000:3000'
@@ -102,10 +104,6 @@ Open <http://localhost:3000/admin> and create the first administrator account.
 The named volumes retain the database and uploaded import files.
 For a pinned deployment, replace `latest` with an exact release tag (`X.Y.Z`).
 
-Signed-in users can open **API documentation** from the admin navigation for authentication
-examples, inventory endpoints, and a downloadable OpenAPI specification. The reference stays on
-the OTserver host and is not available to unauthenticated visitors.
-
 MCP is off by default. An administrator can enable it under **Settings > Application settings >
 Enable MCP access**, then create a record under **Settings > MCP keys** for a selected user. Save the
 record before generating its API key on the edit page. Asset/site searches and read tools are
@@ -124,8 +122,8 @@ site scope, Otter Config, change management, and administrator-only release acce
 | Otter scanners | HTTPS `OTSERVER_PUBLIC_URL` (`/api/otter/v1/*`, including `/api/otter/v1/updates/{id}/binary`, and `/api/asset-imports*`) | Outbound TCP 443; no inbound scanner rule | Enrollment, scans, uploads, and managed updates |
 | OTserver and maintenance worker | CISA KEV: `https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json`<br>NVD: `https://nvd.nist.gov/feeds/json/cve/2.0/nvdcve-2.0-YYYY.json.gz` and `https://nvd.nist.gov/feeds/json/cve/2.0/nvdcve-2.0-YYYY.meta` | DNS UDP/TCP 53 and outbound TCP 443, when online sync is enabled | CISA KEV and NVD catalogs |
 | OTserver and maintenance worker | CERT@VDE: `https://aggregator.certvde.com/.well-known/csaf-aggregator/aggregator.json`<br>CSAF provider directory: `https://hub.isidaten.com/csaf-quellen.json`<br>CISA CSAF OT/IT indexes: `https://raw.githubusercontent.com/cisagov/CSAF/develop/csaf_files/OT/white/cisa-csaf-ot-feed-tlp-white.json` and `https://raw.githubusercontent.com/cisagov/CSAF/develop/csaf_files/IT/white/cisa-csaf-it-feed-tlp-white.json`<br>ICS Advisory: `https://raw.githubusercontent.com/icsadvprj/ICS-Advisory-Project/main/ICS-CERT_ADV/CISA_ICS_ADV_Master.csv`<br>Also allow provider metadata, ROLIE feeds, directory indexes, changes files, and advisory URLs referenced by the CSAF aggregators and administrator-configured custom CSAF sources; hosts can vary. | DNS UDP/TCP 53 and outbound TCP 443, when online sync is enabled | CSAF and ICS Advisory catalogs |
-| OTserver and maintenance worker; admin browser for manual downloads | `https://api.github.com/repos/ruveydac/otserver-otter/releases/latest`; `https://github.com/ruveydac/otserver-otter/releases`; downloads may redirect to `release-assets.githubusercontent.com` or `objects.githubusercontent.com` | DNS UDP/TCP 53 and outbound TCP 443, when release imports or manual downloads are used | Otter release imports and manual downloads |
-| OTserver and maintenance worker | `https://api.github.com/repos/ruveydac/OTserver-metadata` and `https://raw.githubusercontent.com/ruveydac/OTserver-metadata` | DNS UDP/TCP 53 and outbound TCP 443, when daily metadata updates are enabled | Manufacturer and device metadata updates |
+| OTserver and maintenance worker; admin browser for manual downloads | `https://api.github.com/repos/OTserverOtter/OTserver-otter/releases/latest`; `https://github.com/OTserverOtter/OTserver-otter/releases`; downloads may redirect to `release-assets.githubusercontent.com` or `objects.githubusercontent.com` | DNS UDP/TCP 53 and outbound TCP 443, when release imports or manual downloads are used | Otter release imports and manual downloads |
+| OTserver and maintenance worker | `https://api.github.com/repos/OTserverOtter/OTserver-metadata` and `https://raw.githubusercontent.com/OTserverOtter/OTserver-metadata` | DNS UDP/TCP 53 and outbound TCP 443, when daily metadata updates are enabled | Manufacturer and device metadata updates |
 
 Otter also needs access from the scanner to approved target networks for the configured discovery
 protocols. Ports depend on enabled probes; ARP, PROFINET DCP, LLDP, and CDP require the same Layer-2
@@ -161,11 +159,11 @@ produced with `-oX`.
 
 ## Discovery with OTserver Otter
 
-[OTserver Otter](https://github.com/ruveydac/otserver-otter) is the companion discovery tool for
+[OTserver Otter](https://github.com/OTserverOtter/OTserver-otter) is the companion discovery tool for
 Windows and Linux. It uses read-only industrial protocol requests to collect device identities,
 network interfaces, and topology. Only scan networks you own or are authorized to assess.
 
-Download it from the [Otter releases page](https://github.com/ruveydac/otserver-otter/releases),
+Download it from the [Otter releases page](https://github.com/OTserverOtter/OTserver-otter/releases),
 run discovery, and import the resulting JSON into OTserver. You can also enroll scanners in
 OTserver to manage configurations and schedules centrally.
 
@@ -180,15 +178,9 @@ setting for them. To opt in, clear the corresponding **Disable** checkbox under 
 protocols**. Managed configurations that disable IO-Link require Otter 0.18.0 or newer; disabling CDP
 requires Otter 0.17.0 or newer.
 
-For existing vulnerability catalogs, back up the database and uploads and run `pnpm migrate`
-before relying on the **Potential vulnerability matches** column. The
-`20261207_120000_pending_vulnerability_review_counts` migration recalculates it for existing
-assets so unreviewed open findings also appear there. Keep workers stopped until migration
-finishes.
-
 ## Development and technical guidance
 
-Local development requires Node.js 22, pnpm 10, and a MongoDB 8 replica set:
+Local development requires Node.js 22.23.5 or newer in the 22.x series, pnpm 10, and a MongoDB 8 replica set:
 
 ```bash
 cp .env.example .env

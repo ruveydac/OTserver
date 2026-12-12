@@ -6,18 +6,22 @@ import { getPayload, handleEndpoints } from 'payload'
 
 import { ensureAdminRole } from '../../src/collections/UserRoles'
 
-describe('Payload 3.90 compatibility', () => {
-  it('uses one aligned Payload release and narrowly permits validated XML uploads', async () => {
+describe('Payload compatibility', () => {
+  it('uses one aligned Payload release and configures the XML upload exception', async () => {
     const resolved = await config
     const versions = await Promise.all(
-      ['payload', '@payloadcms/db-mongodb', '@payloadcms/next', '@payloadcms/ui'].map(
-        async (name) => {
-          const packageFile = new URL(`../../node_modules/${name}/package.json`, import.meta.url)
-          return JSON.parse(await readFile(packageFile, 'utf8')).version as string
-        },
-      ),
+      [
+        'payload',
+        '@payloadcms/db-mongodb',
+        '@payloadcms/next',
+        '@payloadcms/plugin-mcp',
+        '@payloadcms/ui',
+      ].map(async (name) => {
+        const packageFile = new URL(`../../node_modules/${name}/package.json`, import.meta.url)
+        return JSON.parse(await readFile(packageFile, 'utf8')).version as string
+      }),
     )
-    expect(new Set(versions)).toEqual(new Set(['3.90.1']))
+    expect(new Set(versions)).toEqual(new Set(['3.96.0']))
     expect(resolved.defaultMaxTextLength).toBe(40000)
     expect(resolved.upload.requestSizeLimit).toBe(520 * 1024 * 1024)
     const imports = resolved.collections.find(({ slug }) => slug === 'asset-imports')

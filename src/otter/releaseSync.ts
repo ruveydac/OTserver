@@ -13,7 +13,8 @@ import {
 
 export const OTTER_RELEASE_SYNC_TASK = 'otter-release-sync-v1'
 export const OTTER_RELEASE_SYNC_INTERVAL_MS = 86_400_000
-const repository = 'https://github.com/ruveydac/otserver-otter'
+const repository = 'https://github.com/OTserverOtter/OTserver-otter'
+const downloadRepository = 'https://github.com/OTserverOtter/otserver-otter'
 const assets = [
   { name: 'otserver-otter-linux-x86_64.tar.gz', target: 'x86_64-unknown-linux-gnu' },
   { name: 'otserver-otter-linux-aarch64.tar.gz', target: 'aarch64-unknown-linux-gnu' },
@@ -162,7 +163,12 @@ export const refreshOtterReleases: PayloadHandler = async (req) => {
   return Response.json({ jobID: String(job!.id) }, { status: 202 })
 }
 
-const download = async (url: string, limit: number, logger: Payload['logger']): Promise<Buffer> => {
+const download = async (
+  url: string,
+  limit: number,
+  logger: Payload['logger'],
+  expectedSize?: number,
+): Promise<Buffer> => {
   const signal = AbortSignal.timeout(5 * 60_000)
   for (let redirects = 0; redirects <= 3; redirects++) {
     const destination = new URL(url)
@@ -217,14 +223,23 @@ const download = async (url: string, limit: number, logger: Payload['logger']): 
       await response.body.cancel()
       throw new APIError('The GitHub release download exceeds its size limit.', 400)
     }
+    // A known-size download fills one exact buffer; the chunk list plus
+    // Buffer.concat would double the peak for large release assets.
+    const expected = expectedSize ?? 0
+    const buffer = expectedSize ? Buffer.allocUnsafe(expectedSize) : undefined
     const chunks: Buffer[] = []
     let size = 0
+    let offset = 0
     try {
       for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
         size += chunk.length
         if (size > limit)
           throw new APIError('The GitHub release download exceeds its size limit.', 400)
-        chunks.push(Buffer.from(chunk))
+        if (buffer) {
+          const take = Math.min(chunk.length, expected - offset)
+          if (take > 0) buffer.set(chunk.subarray(0, take), offset)
+          offset += take
+        } else chunks.push(Buffer.from(chunk))
       }
     } catch (error) {
       if (error instanceof APIError) throw error
@@ -234,6 +249,11 @@ const download = async (url: string, limit: number, logger: Payload['logger']): 
         503,
       )
     }
+    if (buffer) {
+      if (size !== expectedSize)
+        throw new APIError('The GitHub release asset size does not match its metadata.', 400)
+      return buffer
+    }
     return Buffer.concat(chunks)
   }
   throw new APIError('GitHub returned too many release download redirects.', 400)
@@ -241,7 +261,7 @@ const download = async (url: string, limit: number, logger: Payload['logger']): 
 
 const latestRelease = async (logger: Payload['logger']) => {
   const metadata = await download(
-    'https://api.github.com/repos/ruveydac/otserver-otter/releases/latest',
+    'https://api.github.com/repos/OTserverOtter/OTserver-otter/releases/latest',
     1024 * 1024,
     logger,
   )
@@ -269,10 +289,11 @@ const latestRelease = async (logger: Payload['logger']) => {
   const selected = assets.map((expected) => {
     const matches = release.assets.filter((asset) => asset && asset.name === expected.name)
     const asset = matches[0]
-    const url = `${repository}/releases/download/${encodeURIComponent(release.tag_name)}/${expected.name}`
+    const path = `/releases/download/${encodeURIComponent(release.tag_name)}/${expected.name}`
+    const url = asset?.browser_download_url
     if (
       matches.length !== 1 ||
-      asset.browser_download_url !== url ||
+      (url !== `${downloadRepository}${path}` && url !== `${repository}${path}`) ||
       !Number.isSafeInteger(asset.size) ||
       asset.size <= 0 ||
       asset.size > MAX_OTTER_RELEASE_SIZE
@@ -332,10 +353,11 @@ export const executeOtterReleaseSync = async (
         skipped++
         continue
       }
-      const downloaded = await download(asset.url, MAX_OTTER_RELEASE_SIZE, payload.logger)
-      if (downloaded.length !== asset.size)
-        throw new APIError('The GitHub release asset size does not match its metadata.', 400)
-      const binary = await unpackOtterRelease(downloaded)
+      // The download validates its metadata size; keeping the result unbound
+      // lets it be collected before the archive is stored by Payload.
+      const binary = await unpackOtterRelease(
+        await download(asset.url, MAX_OTTER_RELEASE_SIZE, payload.logger, asset.size),
+      )
       const verified = await verifyOtterRelease(binary)
       if (
         verified.target !== asset.target ||

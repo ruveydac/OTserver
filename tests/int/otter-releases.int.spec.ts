@@ -172,11 +172,12 @@ const github = (version = '98.2.0') => {
     assets: names.map((name, index) => ({
       name,
       size: files[index].length,
-      browser_download_url: `https://github.com/ruveydac/otserver-otter/releases/download/v${version}/${name}`,
+      browser_download_url: `https://github.com/OTserverOtter/otserver-otter/releases/download/v${version}/${name}`,
     })),
   }
   const fetch = vi.fn(async (url: string) => {
-    if (url.endsWith('/releases/latest')) return new Response(JSON.stringify(metadata))
+    if (url === 'https://api.github.com/repos/OTserverOtter/OTserver-otter/releases/latest')
+      return new Response(JSON.stringify(metadata))
     const index = names.findIndex((name) => url.endsWith(`/${name}`))
     if (index === -1) throw new Error('Unexpected download')
     return new Response(Uint8Array.from(files[index]))
@@ -459,6 +460,12 @@ describe('GitHub Otter release imports', () => {
       if (fence) await renewWorker(payload, fence, true)
     }
     expect(remote.fetch).toHaveBeenCalledTimes(4)
+    for (const asset of remote.metadata.assets) {
+      asset.browser_download_url = asset.browser_download_url.replace(
+        '/otserver-otter/',
+        '/OTserver-otter/',
+      )
+    }
     expect(await executeOtterReleaseSync(payload, { submittedBy: admin.id })).toEqual({
       imported: 0,
       skipped: 3,
@@ -583,6 +590,30 @@ describe('GitHub Otter release imports', () => {
     ).toBe(0)
   })
 
+  it('bounds the download buffer when a stream delivers bytes beyond the announced size', async () => {
+    const remote = github()
+    const bytes = remote.files[0]!
+    remote.metadata.assets[0].size = bytes.length - 1
+    const assetUrl = remote.metadata.assets[0].browser_download_url
+    const originalFetch = remote.fetch.getMockImplementation()!
+    remote.fetch.mockImplementation(async (url: string) => {
+      const response = await originalFetch(url)
+      if (url !== assetUrl) return response
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(bytes.subarray(0, bytes.length - 1))
+            controller.enqueue(bytes.subarray(bytes.length - 1))
+            controller.close()
+          },
+        }),
+      )
+    })
+    await expect(executeOtterReleaseSync(payload, { submittedBy: admin.id })).rejects.toThrow(
+      'size does not match',
+    )
+  })
+
   it('handles GitHub redirects and retryable failures without following foreign locations', async () => {
     const remote = github()
     const warning = vi.spyOn(payload.logger, 'warn').mockImplementation(() => undefined as never)
@@ -591,7 +622,7 @@ describe('GitHub Otter release imports', () => {
         status: 302,
         headers: {
           location:
-            'https://github.com/ruveydac/otserver-otter/releases/download/v98.2.0/binary?token=do-not-log',
+            'https://github.com/OTserverOtter/OTserver-otter/releases/download/v98.2.0/binary?token=do-not-log',
         },
       }),
     )
@@ -602,7 +633,7 @@ describe('GitHub Otter release imports', () => {
     expect(warning).toHaveBeenCalledWith(
       expect.objectContaining({
         event: 'otter-release.request-failed',
-        url: 'https://github.com/ruveydac/otserver-otter/releases/download/v98.2.0/binary',
+        url: 'https://github.com/OTserverOtter/OTserver-otter/releases/download/v98.2.0/binary',
         status: 503,
       }),
     )
@@ -628,7 +659,7 @@ describe('GitHub Otter release imports', () => {
       new Response(null, {
         status: 302,
         headers: {
-          location: 'https://api.github.com/repos/ruveydac/otserver-otter/releases/latest',
+          location: 'https://api.github.com/repos/OTserverOtter/OTserver-otter/releases/latest',
         },
       }),
     )
@@ -677,6 +708,19 @@ describe('GitHub Otter release imports', () => {
       status: 200,
       headers: new Headers(),
       body: (async function* () {
+        yield Uint8Array.from([1, 2, 3])
+      })(),
+    } as unknown as Response)
+    await expect(executeOtterReleaseSync(payload, { submittedBy: admin.id })).rejects.toThrow(
+      'does not match its metadata',
+    )
+
+    remote.fetch.mockResolvedValueOnce(new Response(JSON.stringify(remote.metadata)))
+    remote.fetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: new Headers(),
+      body: (async function* () {
         throw new Error('stream interrupted')
       })(),
     } as unknown as Response)
@@ -692,7 +736,7 @@ describe('GitHub Otter release imports', () => {
       new Response(null, {
         status: 302,
         headers: {
-          location: 'https://api.github.com/repos/ruveydac/otserver-otter/releases/latest',
+          location: 'https://api.github.com/repos/OTserverOtter/OTserver-otter/releases/latest',
         },
       }),
     )

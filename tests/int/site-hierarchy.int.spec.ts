@@ -1164,4 +1164,48 @@ describe('site catalogue, hierarchy, and Purdue classification', () => {
       enforceSiteType({ data: { type: 'not-an-object-id' }, req } as never),
     ).rejects.toThrow('Select an existing site type.')
   })
+
+  it('rename cascades descendant paths and audits each real path change', async () => {
+    const typeId = await siteTypeID(payload)
+    const parent = await payload.create({
+      collection: 'sites',
+      data: { name: `P ${randomUUID()}`, type: typeId },
+    })
+    const child = await payload.create({
+      collection: 'sites',
+      data: { name: 'C', type: typeId, parent: parent.id },
+    })
+    const grandchild = await payload.create({
+      collection: 'sites',
+      data: { name: 'G', type: typeId, parent: child.id },
+    })
+    try {
+      await payload.update({ collection: 'sites', id: parent.id, data: { name: 'P2' } })
+      const updatedChild = await payload.findByID({ collection: 'sites', id: child.id, depth: 0 })
+      const updatedGrandchild = await payload.findByID({
+        collection: 'sites',
+        id: grandchild.id,
+        depth: 0,
+      })
+      expect(updatedChild.path).toBe(`P2 / C`)
+      expect(updatedGrandchild.path).toBe(`P2 / C / G`)
+      const audits = await payload.find({
+        collection: 'audit-logs',
+        depth: 0,
+        limit: 10,
+        overrideAccess: true,
+        pagination: false,
+        where: {
+          and: [{ documentID: { equals: grandchild.id } }, { action: { equals: 'update' } }],
+        },
+      })
+      expect(audits.docs).toHaveLength(1)
+      const changes = audits.docs[0].changes as Record<string, { after?: unknown }> | undefined
+      expect(changes?.path?.after).toBe(`P2 / C / G`)
+    } finally {
+      await payload.delete({ collection: 'sites', id: grandchild.id, overrideAccess: true })
+      await payload.delete({ collection: 'sites', id: child.id, overrideAccess: true })
+      await payload.delete({ collection: 'sites', id: parent.id, overrideAccess: true })
+    }
+  })
 })

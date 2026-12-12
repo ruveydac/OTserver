@@ -231,6 +231,16 @@ export const ApplicationSettings: GlobalConfig = {
       },
     },
     {
+      name: 'queuePassiveStatus',
+      label: 'Queue passive status updates',
+      type: 'checkbox',
+      defaultValue: true,
+      admin: {
+        description:
+          'Process passive discovery reports on the import worker queue instead of inline. Disabling applies reports inline; reports are never discarded.',
+      },
+    },
+    {
       name: 'assetImportCleanup',
       type: 'group',
       label: 'Asset import file cleanup',

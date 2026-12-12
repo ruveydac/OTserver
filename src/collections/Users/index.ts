@@ -7,7 +7,7 @@ import {
   canCreateUser,
   hideFromNonAdmins,
 } from '../../access/authorization'
-import { ensureAdminRole } from '../UserRoles'
+import { ensureAdminRole, enforceUserRoleReference } from '../UserRoles'
 import { otterMachineStrategy } from '../../otter/security'
 
 const hasUsers = async (req: PayloadRequest) =>
@@ -89,5 +89,8 @@ export const Users: CollectionConfig = {
       admin: { hidden: true },
     },
   ],
-  hooks: { beforeValidate: [assignFirstUserToAdmin] },
+  hooks: {
+    beforeValidate: [assignFirstUserToAdmin],
+    beforeChange: [enforceUserRoleReference],
+  },
 }

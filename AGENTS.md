@@ -13,8 +13,8 @@ rule, command, contract, or architectural boundary.
 
 ## Project Summary
 
-OTserver is an OT asset-management application built with Payload CMS 3.90.1, Next.js 16.3.4,
-React 19.2.6, Node 22, pnpm 10, and MongoDB 8. It manages assets, hierarchical sites, scoped user roles, imports, observations, topology,
+OTserver is an OT asset-management application built with Payload CMS 3.96.0, Next.js 16.4.6,
+React 19.2.9, Node 22.23.5, pnpm 10, and MongoDB 8. It manages assets, hierarchical sites, scoped user roles, imports, observations, topology,
 custom asset fields, and an immutable audit trail. Its product domain is `otserver.org`.
 
 OTserver integrates with OTserver Otter, a separate AGPL Rust discovery tool that exports
@@ -244,15 +244,34 @@ The scanner-source fallback is low quality. User-entered import overrides are hu
   protected. Internal controller updates use the `otterScannerUpdate` request context.
   `noIoLink` disables IO-Link reads in PROFINET and EtherNet/IP; omit its default `false` from run
   snapshots, and require scanner version 0.18.0 or newer when it is `true`.
+  `noModbusTcp` disables Modbus TCP discovery; omit its default `false` from run snapshots, and
+  require scanner version 0.20.0 or newer when it is `true`.
+  `selfReport` enables host self-reporting as a high-quality `self-report` observation and protocol
+  type; it defaults to `false`, is omitted from run snapshots when `false`, and requires the
+  `self-report-v1` scanner capability when `true`. Keep SMBIOS/DMI serials descriptive only (never
+  auto-mint `asset-identifiers` keys from them) and keep `networkAdapterVendor` separate from
+  hardware `vendor`.
   Add a versioned migration when introducing a discovery protocol or probe. Backfill only unset
   options to disabled on existing configurations so an upgrade does not expand discovery scope.
   Preserve explicit choices and existing run snapshots. The `20261121_150000_otter_protocol_defaults`
-  migration disables unset IO-Link and CDP options; back up and run `pnpm migrate` before resuming
-  managed scans. Older scanners must meet the existing minimum version for any disable option used.
+  migration disables unset IO-Link and CDP options, `20261211_120000_otter_modbus_defaults` disables
+  unset Modbus TCP options, and `20261211_150000_otter_self_report_defaults` sets unset `selfReport`
+  options to `false`; back up and run `pnpm migrate` before resuming managed scans. Older scanners
+  must meet the existing minimum version or capability for any gated option used.
   Manual configuration runs require a Yes/No authorization confirmation. Schedules derive their
   scanner and exact site from the selected configuration on save, ignoring supplied scope fields.
   New configurations store an encrypted SNMP v2c `public` community by default; later credential
   replacement or clearing must survive configuration edits.
+- Passive discovery is separately capability-negotiated as `passive-v1`. New configurations enable
+  it; `20261210_120000_otter_passive_defaults` sets only missing existing
+  `configuration.passiveEnabled` values to false. A missing value never authorizes capture. Idle
+  policy requires one eligible configuration, or exactly one designated configuration when several
+  are eligible, and expires after five minutes. Bind it to the scanner's exact site, selected
+  interface and adapter MAC, ranges, and enabled passive protocols. Apply bounded reports through
+  audited passive evidence and endpoint updates, never through an import or invented asset. Queue
+  and inline paths share validation; queued execution rechecks scanner credentials, policy, and site
+  eligibility. Otter must acknowledge its final passive batch before starting scan probes. Coordinate
+  protocol and scanner changes with `otter_management.md` and the canonical passive-status schema.
 - Managed import display names include Otter, scanner name, site path/name, and a UTC timestamp.
   Scanner-supplied overrides are discarded in favor of the server-owned run snapshot.
 - Otter Runs expose terminal failure reasons in `message`. Lease expiry records the missed-heartbeat
@@ -279,7 +298,7 @@ The scanner-source fallback is low quality. User-entered import overrides are hu
   sizes to 512 MiB; reject archive links, paths, extra members, and corrupt signatures.
   Administrator-triggered and opt-in daily GitHub imports use `otter-release-sync-v1` on the fenced
   maintenance worker, independently of weekly vulnerability maintenance. Import the latest stable
-  `ruveydac/otserver-otter` release for all three supported targets, preserve existing immutable
+  `OTserverOtter/OTserver-otter` release for all three supported targets, preserve existing immutable
   releases, and retry missing platforms after partial failure. The application settings document
   serializes enqueue requests and protects server-owned sync status. Recheck manual submitter
   permissions and the daily setting at execution. Importing releases never assigns scanner updates.
@@ -545,7 +564,7 @@ read, suggests fields from `assetSearchFields`, and submits the same `search` to
 
 ## Local Setup and Checks
 
-Requirements: Node.js 22, pnpm 10, and a MongoDB 8 replica set. Copy `.env.example` to `.env` and use
+Requirements: Node.js 22.23.5 or newer in the 22.x series, pnpm 10, and a MongoDB 8 replica set. Copy `.env.example` to `.env` and use
 a long random `OTSERVER_SECRET`. `docker compose up` provides the standalone OTserver and MongoDB;
 the optional `workers` profile is only for separate high-throughput workers.
 
@@ -555,7 +574,7 @@ the first account receives the protected Admin role.
 
 ### Deployment and worker configuration
 
-- Prebuilt images are published as `ghcr.io/ruveydac/otserver:latest`, `X.Y.Z`, and `X.Y`. Use an exact
+- Prebuilt images are published as `ghcr.io/otserverotter/otserver:latest`, `X.Y.Z`, and `X.Y`. Use an exact
   version tag for pinned deployments. The repository Compose file builds `otserver:local`.
 - Standalone mode runs the web application and both fenced queues. To use separate workers, set
   `OTSERVER_WORKER_MODE=external`, run `docker compose --profile workers up -d`, and enable queued

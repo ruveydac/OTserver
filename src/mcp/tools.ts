@@ -219,7 +219,7 @@ export const mcpTools: Tool[] = [
   {
     name: 'getVulnerabilitySummary',
     description:
-      'Count accessible active assets and open findings. Rank by stored count or by known exploitation and CVSS severity; a partial response is labeled.',
+      'Count accessible active assets and open findings. Rank by stored count, or by known exploitation and CVSS severity within the top candidates by count; a partial response is labeled.',
     parameters: {
       topN: z.number().int().min(1).max(50).optional(),
       sortBy: z.enum(['count', 'severity']).optional(),
@@ -260,7 +260,7 @@ export const mcpTools: Tool[] = [
             candidates++
             top.push({ assetID: asset.id, name: asset.name, site: idOf(asset.site), open })
             top.sort((a, b) => b.open - a.open || a.assetID.localeCompare(b.assetID))
-            if (top.length > (ranking === 'severity' ? 250 : limit)) top.pop()
+            if (top.length > limit) top.pop()
           }
         }
         if (page.docs.length < 100) break
@@ -346,7 +346,9 @@ export const mcpTools: Tool[] = [
         applicabilityIncomplete,
         rankedBy: ranking,
         top: ranked.slice(0, limit),
-        partial: partial || applicabilityIncomplete || (ranking === 'severity' && candidates > 250),
+        // Severity ranking only evaluates the count-ranked candidates we enrich.
+        partial:
+          partial || applicabilityIncomplete || (ranking === 'severity' && candidates > limit),
       })
     },
   },

@@ -227,6 +227,11 @@ describe('feed parsing', () => {
     expect(parseCpe('cpe:2.3:a:vendor:product:1.0:update:*:*:*:*:*:*')).toMatchObject({
       conditional: true,
     })
+    expect(parseCpe('cpe:2.3:o:siemens:6gk5216-0ba00-2aa3_firmware:*:*:*:*:*:*:*:*')).toMatchObject(
+      {
+        orderNumber: '6GK5 216-0BA00-2AA3',
+      },
+    )
     expect(
       matchAssetVulnerabilities({ vendor: 'Vendor', model: 'Product', firmwareVersion: '1.0' }, [
         {
@@ -771,6 +776,90 @@ describe('feed parsing', () => {
     ).toMatchObject([{ confidence: 'potential' }])
   })
 
+  it('compares bounded CSAF intdot ranges with numeric dotted firmware versions', () => {
+    const [document] = parseCsafDocument({
+      document: { csaf_version: '2.0' },
+      product_tree: {
+        branches: [
+          {
+            category: 'vendor',
+            name: 'Siemens',
+            branches: [
+              {
+                category: 'product_name',
+                name: 'SCALANCE X208 firmware',
+                branches: [
+                  {
+                    category: 'product_version_range',
+                    name: 'vers:intdot/>=3.0|<4.0',
+                    product: { product_id: 'P1' },
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+      vulnerabilities: [{ cve: 'CVE-2099-0344', product_status: { known_affected: ['P1'] } }],
+    })
+    const candidate = {
+      cve: document.cve,
+      status: 'CSAF',
+      affected: document.set.affected as never,
+    }
+    const asset = { model: 'SCALANCE X208', vendor: 'Siemens' }
+
+    expect(document.set.affected).toMatchObject([
+      {
+        version: '*',
+        versionScheme: 'intdot',
+        versionStartIncluding: '3.0',
+        versionEndExcluding: '4.0',
+      },
+    ])
+    expect(
+      matchAssetVulnerabilities({ ...asset, firmwareVersion: 'V03.01.01' }, [candidate]),
+    ).toMatchObject([{ confidence: 'supported' }])
+    for (const firmwareVersion of ['V4.05', 'V04.04.00'])
+      expect(matchAssetVulnerabilities({ ...asset, firmwareVersion }, [candidate])).toEqual([])
+    expect(
+      matchAssetVulnerabilities({ ...asset, firmwareVersion: 'V3.2-beta' }, [candidate]),
+    ).toMatchObject([{ confidence: 'potential' }])
+  })
+
+  it('falls back to an unmatchable literal for malformed or duplicate-bound intdot constraints', () => {
+    const parseRange = (name: string) =>
+      parseCsafDocument({
+        document: { csaf_version: '2.0' },
+        product_tree: {
+          branches: [
+            {
+              category: 'vendor',
+              name: 'Siemens',
+              branches: [
+                {
+                  category: 'product_name',
+                  name: 'SCALANCE X208 firmware',
+                  branches: [
+                    { category: 'product_version_range', name, product: { product_id: 'P1' } },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+        vulnerabilities: [{ cve: 'CVE-2099-0345', product_status: { known_affected: ['P1'] } }],
+      })[0]!
+    // A malformed constraint never becomes a version range.
+    expect(parseRange('vers:intdot/>=3.0|oops').set.affected).toMatchObject([
+      { version: 'vers:intdot/>=3.0|oops' },
+    ])
+    // Two bounds of the same kind cannot describe one range.
+    expect(parseRange('vers:intdot/>=3.0|>=4.0').set.affected).toMatchObject([
+      { version: 'vers:intdot/>=3.0|>=4.0' },
+    ])
+  })
+
   it('does not confirm a CVE when CSAF explicitly excludes the same recorded product version', () => {
     const asset = {
       vendor: 'Rockwell Automation',
@@ -843,6 +932,326 @@ describe('feed parsing', () => {
         ],
       ),
     ).toMatchObject([{ confidence: 'potential', reason: expect.stringContaining('conflicting') }])
+    // Not-affected evidence for a different version of the same product must
+    // not cancel the affected match; embedded model versions can yield several.
+    expect(
+      matchAssetVulnerabilities({ vendor: 'Siemens AG', model: 'S7-1500 CPU V2.8 V4.0' }, [
+        {
+          cve: 'CVE-2099-0344',
+          status: 'CSAF',
+          affected: [
+            {
+              part: 'a',
+              product: 's7-1500_cpu_firmware',
+              vendor: 'siemens',
+              version: '*',
+              versionEndExcluding: '3.0',
+              simple: true,
+            },
+          ],
+          csafNotAffected: [
+            {
+              part: 'a',
+              product: 's7-1500_cpu_firmware',
+              vendor: 'siemens',
+              version: '*',
+              versionStartIncluding: '4.0',
+              simple: true,
+            },
+          ],
+        },
+      ]),
+    ).toMatchObject([{ confidence: 'supported', version: 'V2.8' }])
+  })
+
+  it('does not apply hardware not-affected evidence to a firmware match', () => {
+    expect(
+      matchAssetVulnerabilities(
+        {
+          vendor: 'Rockwell Automation',
+          model: '1756-ENBT module',
+          firmwareVersion: '1.2',
+          hardwareVersion: '1.2',
+        },
+        [
+          {
+            cve: 'CVE-2099-0344',
+            status: 'Analyzed',
+            affected: [
+              {
+                part: 'a',
+                product: '1756-ENBT module_firmware',
+                vendor: 'Rockwell Automation',
+                version: '*',
+                simple: true,
+              },
+            ],
+            csafNotAffected: [
+              {
+                part: 'h',
+                product: '1756-ENBT module_hardware',
+                vendor: 'Rockwell Automation',
+                version: '1.2',
+              },
+            ],
+          },
+        ],
+      ),
+    ).toMatchObject([{ confidence: 'supported', versionEvidence: 'firmware version' }])
+  })
+
+  it('requires matching Siemens model identity and honors exact CSAF exclusions of broad matches', () => {
+    const x216 = {
+      firmwareVersion: 'V4.05',
+      model: 'SCALANCE XC216',
+      orderNumber: '6GK5 216-0BA00-2AC2',
+      vendor: 'Siemens',
+    }
+    const cve = 'CVE-2099-0344'
+    const wrongProducts = [
+      'SCALANCE S615',
+      'SCALANCE XCH328',
+      'SCALANCE WAB762-1',
+      'SCALANCE M874-2',
+      'SCALANCE X216',
+      'SCALANCE XC208',
+      'SCALANCE X208PRO',
+    ]
+    for (const product of wrongProducts)
+      expect(
+        matchAssetVulnerabilities(x216, [
+          {
+            cve,
+            status: 'CSAF',
+            affected: [
+              {
+                part: 'a',
+                product: product.toLowerCase().replaceAll(' ', '_') + '_firmware',
+                vendor: 'siemens',
+                version: '*',
+              },
+            ],
+          },
+        ]),
+      ).toEqual([])
+
+    const series = {
+      cve,
+      status: 'CSAF',
+      affected: [
+        {
+          part: 'a',
+          product: 'scalance_x-200_series_firmware',
+          vendor: 'siemens',
+          version: '*',
+        },
+      ],
+    }
+    expect(
+      matchAssetVulnerabilities(
+        { model: 'SCALANCE X208', vendor: 'Siemens', firmwareVersion: 'V4.05' },
+        [series],
+      ),
+    ).toMatchObject([{ confidence: 'potential' }])
+    expect(
+      matchAssetVulnerabilities(
+        { model: 'SCALANCE XCH328', vendor: 'Siemens', firmwareVersion: 'V4.05' },
+        [series],
+      ),
+    ).toEqual([])
+
+    const familyList = {
+      ...series,
+      affected: [
+        {
+          ...series.affected[0],
+          product: 'scalance_m-800_/_s615_firmware',
+        },
+      ],
+    }
+    expect(
+      matchAssetVulnerabilities(
+        { model: 'SCALANCE S615', vendor: 'Siemens', firmwareVersion: 'V4.05' },
+        [familyList],
+      ),
+    ).toMatchObject([{ confidence: 'potential' }])
+    expect(
+      matchAssetVulnerabilities(
+        { model: 'SCALANCE X208', vendor: 'Siemens', firmwareVersion: 'V4.05' },
+        [familyList],
+      ),
+    ).toEqual([])
+
+    const legacyFirmware = {
+      ...parseCpe('cpe:2.3:o:siemens:6gk5216-0ba00-2aa3_firmware:*:*:*:*:*:*:*:*')!,
+      orderNumber: undefined,
+    }
+    expect(
+      matchAssetVulnerabilities(x216, [
+        { cve, status: 'CSAF', affected: [{ ...legacyFirmware, version: '*' }] },
+      ]),
+    ).toEqual([])
+    // An exact order number identifies the hardware even when the model string
+    // shares no identity token with the product name.
+    expect(
+      matchAssetVulnerabilities({ ...x216, orderNumber: '6GK5 216-0BA00-2AA3' }, [
+        {
+          cve,
+          status: 'CSAF',
+          affected: [parseCpe('cpe:2.3:o:siemens:6gk5216-0ba00-2aa3_firmware:*:*:*:*:*:*:*:*')!],
+        },
+      ]),
+    ).toMatchObject([{ confidence: 'supported', version: 'V4.05' }])
+    // Dash-delimited variant segments stay connected to their base identity in
+    // both directions instead of being rejected as different models.
+    expect(
+      matchAssetVulnerabilities({ ...x216, model: 'SCALANCE XC216-2' }, [
+        {
+          cve,
+          status: 'Analyzed',
+          affected: [
+            {
+              part: 'a',
+              product: 'scalance_xc216_firmware',
+              vendor: 'Siemens',
+              version: '*',
+              simple: true,
+            },
+          ],
+        },
+      ]),
+    ).toMatchObject([{ confidence: 'supported', versionEvidence: 'firmware version' }])
+    expect(
+      matchAssetVulnerabilities(x216, [
+        {
+          cve,
+          status: 'Analyzed',
+          affected: [
+            {
+              part: 'a',
+              product: 'scalance_xc216-2_firmware',
+              vendor: 'Siemens',
+              version: '*',
+              simple: true,
+            },
+          ],
+        },
+      ]),
+    ).toMatchObject([{ confidence: 'supported', versionEvidence: 'firmware version' }])
+    expect(
+      matchAssetVulnerabilities(x216, [
+        {
+          cve,
+          affected: [
+            {
+              part: 'a',
+              product: 'Siemens SCALANCE XC216 firmware',
+              orderNumber: x216.orderNumber,
+              vendor: 'Siemens',
+              version: '*',
+            },
+          ],
+          csafNotAffected: [
+            {
+              part: 'a',
+              product: 'SCALANCE XC216',
+              orderNumber: x216.orderNumber,
+              vendor: 'Siemens',
+              version: '4.05',
+            },
+          ],
+        },
+      ]),
+    ).toMatchObject([
+      { confidence: 'potential', reason: expect.stringContaining('conflicting affected') },
+    ])
+
+    const [document] = parseCsafDocument({
+      document: { csaf_version: '2.0' },
+      product_tree: {
+        branches: [
+          {
+            category: 'vendor',
+            name: 'Siemens',
+            branches: [
+              {
+                category: 'product_name',
+                name: 'SCALANCE',
+                product: { product_id: 'FAMILY' },
+              },
+              {
+                category: 'product_name',
+                name: 'SCALANCE XC216',
+                branches: [
+                  {
+                    category: 'product_version',
+                    name: '4.05',
+                    product: { product_id: 'CURRENT' },
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+      vulnerabilities: [
+        {
+          cve,
+          product_status: {
+            known_affected: ['FAMILY'],
+            known_not_affected: ['CURRENT', 'MISSING-PRODUCT'],
+          },
+        },
+      ],
+    })
+    const candidate = {
+      cve,
+      status: 'CSAF',
+      affected: document.set.affected as never,
+      csafNotAffected: document.set.csafNotAffected as never,
+      csafNotAffectedIncomplete: document.set.csafNotAffectedIncomplete as boolean,
+    }
+    expect(candidate.csafNotAffectedIncomplete).toBe(true)
+    expect(matchAssetVulnerabilities(x216, [candidate])).toMatchObject([
+      {
+        confidence: 'potential',
+        reason: expect.stringContaining('not-affected'),
+      },
+    ])
+    expect(
+      matchAssetVulnerabilities({ ...x216, model: 'SCALANCE X208', orderNumber: undefined }, [
+        candidate,
+      ]),
+    ).toMatchObject([
+      { confidence: 'potential', reason: expect.stringContaining('could not be checked') },
+    ])
+    expect(
+      matchAssetVulnerabilities(
+        { ...x216, model: 'SCALANCE X208 / SCALANCE XC216', orderNumber: undefined },
+        [
+          {
+            cve,
+            status: 'Analyzed',
+            affected: [
+              {
+                part: 'a',
+                product: 'SCALANCE',
+                vendor: 'Siemens',
+                version: '*',
+              },
+            ],
+            csafNotAffected: [
+              {
+                part: 'a',
+                product: 'SCALANCE XC216',
+                vendor: 'Siemens',
+                version: '4.05',
+              },
+            ],
+          },
+        ],
+      ),
+    ).toMatchObject([{ confidence: 'potential' }])
   })
 
   it('parses the CISA KEV catalog', async () => {

@@ -136,7 +136,7 @@ export default function OtterEnrollment() {
           <>
             <p>
               <a
-                href="https://github.com/ruveydac/otserver-otter/releases/latest"
+                href="https://github.com/OTserverOtter/OTserver-otter/releases/latest"
                 target="_blank"
                 rel="noreferrer"
               >

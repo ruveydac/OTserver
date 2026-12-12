@@ -4,7 +4,7 @@ export const importSources = [
     value: 'otserver-otter',
     quality: 'low',
     fileLabel: 'OTserver Otter JSON',
-    downloadUrl: 'https://github.com/ruveydac/otserver-otter/releases',
+    downloadUrl: 'https://github.com/OTserverOtter/OTserver-otter/releases',
     steps: [
       'Windows 10+ uses native IP Helper, needs a separately installed Npcap for active PROFINET DCP, and falls back to passive Packet Monitor (pktmon); Linux requires root or CAP_NET_RAW. Then run otserver-otter doctor.',
       'List capture devices with otserver-otter interfaces.',
@@ -14,7 +14,7 @@ export const importSources = [
     ],
     required:
       'A validated otserver-scan JSON file with schemaVersion 2 and a unique MAC address per device.',
-    note: 'Native protocol, PROFINET, and SNMP observations are high quality. ARP/OUI, CDP, LLDP, OPC UA asset, and OS fingerprint observations are medium quality. Credentials are never included in the export.',
+    note: 'Native protocol, PROFINET, SNMP, and host self-report observations are high quality. ARP/OUI, CDP, LLDP, OPC UA asset, and OS fingerprint observations are medium quality. Credentials are never included in the export.',
   },
   {
     label: 'Siemens PRONETA',

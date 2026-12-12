@@ -6,6 +6,7 @@ import path from 'node:path'
 import { Readable } from 'node:stream'
 import { getAuthorization, relationshipID } from '../access/authorization'
 import { inTransaction } from '../integrations/payload/transactions'
+import { safeFailure } from '../jobs/errors'
 import { compareOtterVersions, MAX_OTTER_RELEASE_SIZE, OTTER_UPDATE_TARGETS } from './releases'
 import type {
   OtterRelease,
@@ -46,9 +47,19 @@ import {
   isRunLeaseExpired,
   OTTER_RUN_LEASE_MS,
 } from './runLease'
+import { MAX_PASSIVE_STATUS_BYTES, passiveIdleResponse, receivePassiveStatus } from './passive'
 
 const json = (data: unknown, status = 200) =>
   Response.json(data, { headers: { 'Cache-Control': 'no-store' }, status })
+
+const passiveStatuses = [
+  'disabled',
+  'listening',
+  'partial',
+  'captureUnavailable',
+  'adapterUnavailable',
+  'policyRejected',
+] as const
 
 const scannerReport = (input: Record<string, unknown>) => {
   if (
@@ -85,6 +96,17 @@ const scannerReport = (input: Record<string, unknown>) => {
     )
       throw new APIError(`Scanner ${key} must be a bounded list of text values.`, 400)
   }
+  if (
+    input.passiveDropped !== undefined &&
+    (!Number.isSafeInteger(input.passiveDropped) || Number(input.passiveDropped) < 0)
+  )
+    throw new APIError('Scanner passive drop count is invalid.', 400)
+  if (
+    input.passiveStatus !== undefined &&
+    (typeof input.passiveStatus !== 'string' ||
+      !passiveStatuses.includes(input.passiveStatus as (typeof passiveStatuses)[number]))
+  )
+    throw new APIError('Scanner passive status is invalid.', 400)
   if (
     input.computerName !== undefined &&
     (typeof input.computerName !== 'string' ||
@@ -152,6 +174,10 @@ const scannerReport = (input: Record<string, unknown>) => {
       : {}),
     ...(Array.isArray(input.capabilities) ? { capabilities: input.capabilities as string[] } : {}),
     ...(Array.isArray(input.interfaces) ? { interfaces: input.interfaces as string[] } : {}),
+    ...(typeof input.passiveDropped === 'number' ? { passiveDropped: input.passiveDropped } : {}),
+    ...(typeof input.passiveStatus === 'string'
+      ? { passiveStatus: input.passiveStatus as (typeof passiveStatuses)[number] }
+      : {}),
     ...(typeof input.computerName === 'string' ? { computerName: input.computerName.trim() } : {}),
     ...(networkAdapters ? { networkAdapters } : {}),
   }
@@ -188,6 +214,8 @@ const body = async (req: PayloadRequest, maxBytes = 32_000) => {
 const isLoopbackURL = (url: URL) =>
   ['http:', 'https:'].includes(url.protocol) && isLoopbackControllerURL(url)
 
+let invalidControllerURLReported = false
+
 const humanOrigin = async (req: PayloadRequest) => {
   const origin = req.headers.get('origin')
   const configured = await configuredControllerURL(req.payload, req)
@@ -199,8 +227,15 @@ const humanOrigin = async (req: PayloadRequest) => {
     try {
       allowedURLs.push(new URL(configured))
       hasConfiguredOrigin = true
-    } catch {
+    } catch (error) {
       // A malformed public URL does not invalidate the request's actual same origin.
+      if (!invalidControllerURLReported) {
+        invalidControllerURLReported = true
+        req.payload.logger.warn({
+          event: 'otter.controller-url.invalid',
+          error: safeFailure(error),
+        })
+      }
     }
   }
 
@@ -282,17 +317,9 @@ const profileFor = async (req: PayloadRequest, id: unknown, scannerID: string) =
   return { configuration, encryptedCredentials: profile.encryptedCredentials, profile }
 }
 
-const supportsNoCdp = (version?: string | null) => {
+const supportsOtterVersion = (version: string | null | undefined, minimum: string) => {
   try {
-    return Boolean(version && compareOtterVersions(version, '0.17.0') >= 0)
-  } catch {
-    return false
-  }
-}
-
-const supportsNoIoLink = (version?: string | null) => {
-  try {
-    return Boolean(version && compareOtterVersions(version, '0.18.0') >= 0)
+    return Boolean(version && compareOtterVersions(version, minimum) >= 0)
   } catch {
     return false
   }
@@ -326,18 +353,33 @@ const runInput = async (
     throw new APIError('The profile and scanner must belong to the same site.', 400)
   await assertSiteAllowsImports(siteID, req)
   const configSnapshot: Record<string, unknown> = { ...configuration, name: profile.name }
-  if (configSnapshot.noCdp === true && !supportsNoCdp(scanner.version))
+  if (configSnapshot.noCdp === true && !supportsOtterVersion(scanner.version, '0.17.0'))
     throw new APIError(
       'Disabling CDP requires an Otter scanner running version 0.17.0 or newer.',
       400,
     )
   if (configSnapshot.noCdp === false) delete configSnapshot.noCdp
-  if (configSnapshot.noIoLink === true && !supportsNoIoLink(scanner.version))
+  if (configSnapshot.noIoLink === true && !supportsOtterVersion(scanner.version, '0.18.0'))
     throw new APIError(
       'Disabling IO-Link device discovery requires an Otter scanner running version 0.18.0 or newer.',
       400,
     )
   if (configSnapshot.noIoLink === false) delete configSnapshot.noIoLink
+  if (configSnapshot.noModbusTcp === true && !supportsOtterVersion(scanner.version, '0.20.0'))
+    throw new APIError(
+      'Disabling Modbus TCP requires an Otter scanner running version 0.20.0 or newer.',
+      400,
+    )
+  if (configSnapshot.noModbusTcp === false) delete configSnapshot.noModbusTcp
+  if (
+    configSnapshot.selfReport === true &&
+    (!Array.isArray(scanner.capabilities) || !scanner.capabilities.includes('self-report-v1'))
+  )
+    throw new APIError(
+      'Host self-reporting requires an Otter scanner that supports the self-report-v1 capability.',
+      400,
+    )
+  if (configSnapshot.selfReport === false) delete configSnapshot.selfReport
   return {
     configSnapshot,
     importOverridesSnapshot: {
@@ -388,58 +430,66 @@ const expireRun = async (req: PayloadRequest, run: OtterRun, scanner: OtterScann
 /** Expire abandoned assignments without relying on another scanner poll. */
 export const expireOtterLeases = async (payload: Payload, now = new Date()) => {
   const req = await systemRequest(payload)
-  const stale = await payload.find({
-    collection: 'otter-runs',
-    depth: 0,
-    limit: 100,
-    overrideAccess: true,
-    req,
-    where: {
-      and: [
-        { status: { in: activeRunStatuses } },
-        {
-          or: [
-            { leaseExpiresAt: { less_than_equal: now.toISOString() } },
-            { leaseExpiresAt: { exists: false } },
-          ],
-        },
-      ],
-    },
-  })
-  for (const candidate of stale.docs) {
-    await inTransaction(req, async () => {
-      const run = await payload.findByID({
-        collection: 'otter-runs',
-        depth: 0,
-        id: candidate.id,
-        overrideAccess: true,
-        req,
-      })
-      if (!isActiveRun(run) || !isRunLeaseExpired(run, now)) return
-      const scannerID = relationshipID(run.scanner)
-      if (!scannerID) {
-        await payload.update({
+  // A crash or partition can expire more assignments than one page holds; drain every page.
+  let after: string | undefined
+  for (;;) {
+    const stale = await payload.find({
+      collection: 'otter-runs',
+      depth: 0,
+      limit: 100,
+      overrideAccess: true,
+      req,
+      sort: 'id',
+      where: {
+        and: [
+          ...(after ? [{ id: { greater_than: after } }] : []),
+          { status: { in: activeRunStatuses } },
+          {
+            or: [
+              { leaseExpiresAt: { less_than_equal: now.toISOString() } },
+              { leaseExpiresAt: { exists: false } },
+            ],
+          },
+        ],
+      },
+    })
+    for (const candidate of stale.docs) {
+      await inTransaction(req, async () => {
+        const run = await payload.findByID({
           collection: 'otter-runs',
-          id: run.id,
+          depth: 0,
+          id: candidate.id,
           overrideAccess: true,
           req,
-          data: {
-            status: 'expired',
-            completedAt: now.toISOString(),
-            message: leaseExpiredMessage,
-          },
         })
-        return
-      }
-      const scanner = await payload.findByID({
-        collection: 'otter-scanners',
-        depth: 0,
-        id: String(scannerID),
-        overrideAccess: true,
-        req,
+        if (!isActiveRun(run) || !isRunLeaseExpired(run, now)) return
+        const scannerID = relationshipID(run.scanner)
+        if (!scannerID) {
+          await payload.update({
+            collection: 'otter-runs',
+            id: run.id,
+            overrideAccess: true,
+            req,
+            data: {
+              status: 'expired',
+              completedAt: now.toISOString(),
+              message: leaseExpiredMessage,
+            },
+          })
+          return
+        }
+        const scanner = await payload.findByID({
+          collection: 'otter-scanners',
+          depth: 0,
+          id: String(scannerID),
+          overrideAccess: true,
+          req,
+        })
+        await expireRun(req, run, scanner, now)
       })
-      await expireRun(req, run, scanner, now)
-    })
+    }
+    if (stale.docs.length < 100) break
+    after = stale.docs.at(-1)!.id
   }
 }
 
@@ -807,17 +857,38 @@ export const queueOtterUpdates: Endpoint['handler'] = async (req) => {
     throw new APIError('Select one to 100 unique scanners and an Otter release version.', 400)
 
   const version = data.version.trim()
-  const results = await inTransaction(req, async () => {
+  const auth = await requireHuman(req)
+  const { queued, skipped } = await inTransaction(req, async () => {
     const queued: Array<{ id: string; scannerID: string; name: string }> = []
+    const skipped: Array<{ scannerID: string; name?: string; reason: string }> = []
     for (const id of data.scannerIDs as string[]) {
-      const scanner = await req.payload.findByID({
-        collection: 'otter-scanners',
-        depth: 0,
-        id,
-        overrideAccess: false,
-        req,
-      })
-      await requireHuman(req, scanner.site, true)
+      const found = await req.payload
+        .findByID({
+          collection: 'otter-scanners',
+          depth: 0,
+          id,
+          overrideAccess: false,
+          req,
+        })
+        .catch((error: unknown) => {
+          // Inaccessible scanners must look identical to missing ones.
+          if (error instanceof APIError && error.status === 404) return null
+          throw error
+        })
+      if (!found) {
+        skipped.push({ scannerID: id, reason: 'not available or not accessible' })
+        continue
+      }
+      const scanner = found
+      const skip = (reason: string) =>
+        skipped.push({ scannerID: String(scanner.id), name: scanner.name, reason })
+      if (
+        !auth.isAdmin &&
+        !auth.writableSiteIDs.includes(String(relationshipID(scanner.site) ?? ''))
+      ) {
+        skip('no write access to its site')
+        continue
+      }
       const releases = await req.payload.find({
         collection: 'otter-releases',
         depth: 0,
@@ -832,26 +903,26 @@ export const queueOtterUpdates: Endpoint['handler'] = async (req) => {
         },
       })
       const release = releases.docs[0]
-      if (!release)
-        throw new APIError(
-          `${scanner.name} has no signed executable for version ${version} and its platform.`,
-          409,
-        )
+      if (!release) {
+        skip(`no signed executable for version ${version} and its platform`)
+        continue
+      }
       if (
         !scanner.enabled ||
         !scanner.enrolledAt ||
         !Array.isArray(scanner.capabilities) ||
         !scanner.capabilities.includes('update-v1')
-      )
-        throw new APIError(
-          `${scanner.name} is not enrolled with a compatible update-capable Otter.`,
-          409,
-        )
+      ) {
+        skip('not enrolled with a compatible update-capable Otter')
+        continue
+      }
       if (
         typeof scanner.version !== 'string' ||
         compareOtterVersions(version, scanner.version) <= 0
-      )
-        throw new APIError(`${scanner.name} is already running this version or a newer one.`, 409)
+      ) {
+        skip('already running this version or a newer one')
+        continue
+      }
 
       const existing = await req.payload.find({
         collection: 'otter-updates',
@@ -863,8 +934,10 @@ export const queueOtterUpdates: Endpoint['handler'] = async (req) => {
           and: [{ scanner: { equals: scanner.id } }, { status: { in: [...activeUpdateStatuses] } }],
         },
       })
-      if (existing.docs.length)
-        throw new APIError(`${scanner.name} already has an update queued or in progress.`, 409)
+      if (existing.docs.length) {
+        skip('already has an update queued or in progress')
+        continue
+      }
 
       const update = await req.payload.create({
         collection: 'otter-updates',
@@ -894,9 +967,9 @@ export const queueOtterUpdates: Endpoint['handler'] = async (req) => {
       })
       queued.push({ id: String(update.id), scannerID: String(scanner.id), name: scanner.name })
     }
-    return queued
+    return { queued, skipped }
   })
-  return json({ queued: results }, 202)
+  return json({ queued, skipped }, 202)
 }
 
 const setUpdateStatus = async (
@@ -1274,7 +1347,7 @@ export const pollOtter: Endpoint['handler'] = async (req) => {
     }
     const run = await assignJob(req, refreshed, now)
     if (!run)
-      return (await pollOtterUpdate(req, refreshed)) || { action: 'idle', retryAfterSeconds: 30 }
+      return (await pollOtterUpdate(req, refreshed)) || (await passiveIdleResponse(req, refreshed))
     return jobResponse(run, refreshed, req)
   })
   return json(response)
@@ -1333,7 +1406,7 @@ export const heartbeatOtterRun: Endpoint['handler'] = async (req) => {
     let run = active.run
     const now = new Date()
     assertCurrentOtterRunLease(run, scanner, now)
-    if (!['running', 'cancel-requested'].includes(run.status))
+    if (!['assigned', 'running', 'cancel-requested'].includes(run.status))
       throw new APIError('This scan run is no longer active.', 409)
     if (await siteBlocksImports(scanner.site, req)) run = await cancelBlockedRun(req, run)
     let leaseExpiresAt = run.leaseExpiresAt
@@ -1748,6 +1821,10 @@ export const revokeOtterScanner: Endpoint['handler'] = async (req) => {
         enrollmentExpiresAt: null,
         credentialHash: null,
         credentialExpiresAt: null,
+        passiveBatchId: null,
+        passiveBatchDigest: null,
+        passiveBatchReceivedAt: null,
+        passiveAppliedAt: null,
         currentRun: null,
         currentUpdate: null,
       },
@@ -1809,30 +1886,593 @@ export const reenrollOtterScanner: Endpoint['handler'] = async (req) => {
         lastSeenAt: null,
         credentialHash: null,
         credentialExpiresAt: null,
+        passiveBatchId: null,
+        passiveBatchDigest: null,
+        passiveBatchReceivedAt: null,
+        passiveAppliedAt: null,
       },
     })
   })
   return json({ controllerUrl, enrollmentToken: token, expiresAt })
 }
 
+export const passiveStatus: Endpoint['handler'] = async (req) => {
+  const scanner = await scannerDocument(req)
+  const raw = await body(req, MAX_PASSIVE_STATUS_BYTES)
+  const result = await receivePassiveStatus(req, scanner, raw)
+  return json(result.body, result.status)
+}
+
+const human = { security: [{ PayloadToken: [] }] }
+const scanner = { security: [{ OtterMachine: [] }] }
+const idParam = { name: 'id', in: 'path', required: true, schema: { type: 'string' } }
+
 export const otterEndpoints: Endpoint[] = [
-  { path: '/otter/v1/overview', method: 'get', handler: otterOverview },
-  { path: '/otter/v1/updates/releases', method: 'get', handler: listOtterReleases },
-  { path: '/otter/v1/updates', method: 'post', handler: queueOtterUpdates },
-  { path: '/otter/v1/updates/:id/binary', method: 'get', handler: downloadOtterUpdate },
-  { path: '/otter/v1/updates/:id/status', method: 'post', handler: reportOtterUpdate },
-  { path: '/otter/v1/scanners/:id', method: 'get', handler: getOtterScanner },
-  { path: '/otter/v1/scanners', method: 'post', handler: createOtterScanner },
-  { path: '/otter/v1/scanners/:id/revoke', method: 'post', handler: revokeOtterScanner },
-  { path: '/otter/v1/scanners/:id/reenroll', method: 'post', handler: reenrollOtterScanner },
-  { path: '/otter/v1/enroll', method: 'post', handler: enrollOtter },
-  { path: '/otter/v1/poll', method: 'post', handler: pollOtter },
-  { path: '/otter/v1/credentials/rotate', method: 'post', handler: rotateOtterCredential },
-  { path: '/otter/v1/profiles/:id/credentials', method: 'get', handler: getOtterCredentials },
-  { path: '/otter/v1/profiles/:id/credentials', method: 'post', handler: saveOtterCredentials },
-  { path: '/otter/v1/runs', method: 'post', handler: runOtterNow },
-  { path: '/otter/v1/runs/:id/cancel', method: 'post', handler: cancelOtterRun },
-  { path: '/otter/v1/runs/:id/start', method: 'post', handler: startOtterRun },
-  { path: '/otter/v1/runs/:id/heartbeat', method: 'post', handler: heartbeatOtterRun },
-  { path: '/otter/v1/runs/:id/finish', method: 'post', handler: finishOtterRun },
+  {
+    path: '/otter/v1/overview',
+    method: 'get',
+    handler: otterOverview,
+    custom: {
+      openapi: {
+        summary: 'Read Otter management overview',
+        description:
+          'Human Otter Config capability. Aggregated scanners, runs, profiles, and readable/writable sites for the management UI; credential values are never included.',
+        ...human,
+        responses: {
+          '200': {
+            description: 'Overview {controllerUrl,runs,scanners,profiles,sites,writableSites}',
+          },
+        },
+      },
+    },
+  },
+  {
+    path: '/otter/v1/updates/releases',
+    method: 'get',
+    handler: listOtterReleases,
+    custom: {
+      openapi: {
+        summary: 'List signed Otter releases',
+        description:
+          'Human Otter Config capability. Releases available for scanner updates (max 500).',
+        ...human,
+        responses: { '200': { description: '{releases:[{id,version,target,filesize}]}' } },
+      },
+    },
+  },
+  {
+    path: '/otter/v1/updates',
+    method: 'post',
+    handler: queueOtterUpdates,
+    custom: {
+      openapi: {
+        summary: 'Queue scanner updates',
+        description:
+          'Human Otter Config capability with same-origin browser check. Queues a signed release version for 1-100 scanners; scanners without a matching release, not enrolled, already current, or without site write access are skipped with a reason.',
+        ...human,
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                required: ['version', 'scannerIDs'],
+                properties: {
+                  version: { type: 'string', maxLength: 64 },
+                  scannerIDs: {
+                    type: 'array',
+                    minItems: 1,
+                    maxItems: 100,
+                    items: { type: 'string' },
+                  },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          '202': {
+            description: '{queued:[{id,scannerID,name}],skipped:[{scannerID,name?,reason}]}',
+          },
+          '400': { description: 'Invalid version or scannerIDs' },
+        },
+      },
+    },
+  },
+  {
+    path: '/otter/v1/updates/:id/binary',
+    method: 'get',
+    handler: downloadOtterUpdate,
+    custom: {
+      openapi: {
+        summary: 'Download an assigned Otter update',
+        description:
+          'Machine credential of the owning scanner only, while the update is active. The file digest and size are re-verified before streaming.',
+        ...scanner,
+        parameters: [{ ...idParam, description: 'Update ID' }],
+        responses: {
+          '200': {
+            description: 'application/octet-stream executable',
+            content: {
+              'application/octet-stream': { schema: { type: 'string', format: 'binary' } },
+            },
+          },
+          '404': { description: 'Update not assigned to this scanner or no longer active' },
+          '500': { description: 'Size or digest mismatch (update marked failed)' },
+        },
+      },
+    },
+  },
+  {
+    path: '/otter/v1/updates/:id/status',
+    method: 'post',
+    handler: reportOtterUpdate,
+    custom: {
+      openapi: {
+        summary: 'Report Otter update progress',
+        description:
+          'Machine credential of the owning scanner. Strict transitions downloading to verified to installing; failed requires a reason enum; repeated verified/installing reports are idempotent.',
+        ...scanner,
+        parameters: [{ ...idParam, description: 'Update ID' }],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                required: ['status'],
+                properties: {
+                  status: {
+                    type: 'string',
+                    enum: ['verified', 'installing', 'failed', 'rolled-back'],
+                  },
+                  reason: {
+                    type: 'string',
+                    enum: [
+                      'downloadFailed',
+                      'signatureRejected',
+                      'installationFailed',
+                      'startupFailed',
+                    ],
+                    description: 'Required when status is failed',
+                  },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          '200': { description: '{id,status}' },
+          '400': { description: 'Invalid status or missing failure reason' },
+          '404': { description: 'Update not assigned to this scanner' },
+          '409': { description: 'Illegal status transition' },
+        },
+      },
+    },
+  },
+  {
+    path: '/otter/v1/scanners/:id',
+    method: 'get',
+    handler: getOtterScanner,
+    custom: {
+      openapi: {
+        summary: 'Read one Otter scanner',
+        description:
+          'Human Otter Config capability plus read access to the scanner site. Returns inventory reported by the scanner (computer name, adapters, version, build target, OS version, current update).',
+        ...human,
+        parameters: [{ ...idParam, description: 'Scanner ID' }],
+        responses: {
+          '200': { description: 'Scanner inventory object' },
+          '404': { description: 'Scanner not found or site not readable' },
+        },
+      },
+    },
+  },
+  {
+    path: '/otter/v1/scanners',
+    method: 'post',
+    handler: createOtterScanner,
+    custom: {
+      openapi: {
+        summary: 'Create a scanner and enrollment token',
+        description:
+          'Human Otter Config capability with same-origin browser check and write access to the scanner site. Creates the scanner and issues a single-use enrollment token valid 15 minutes. Requires a configured public controller URL (HTTPS except loopback).',
+        ...human,
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                required: ['name', 'site'],
+                properties: {
+                  name: { type: 'string', minLength: 1, maxLength: 120 },
+                  site: {
+                    type: 'string',
+                    description: 'Exact site ID; the site must allow imports',
+                  },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          '201': {
+            description: '{controllerUrl,enrollmentToken,expiresAt,scanner:{id,name,site}}',
+          },
+          '400': { description: 'Invalid name or site' },
+          '503': { description: 'Public controller URL not configured' },
+        },
+      },
+    },
+  },
+  {
+    path: '/otter/v1/scanners/:id/revoke',
+    method: 'post',
+    handler: revokeOtterScanner,
+    custom: {
+      openapi: {
+        summary: 'Revoke an Otter scanner',
+        description:
+          'Human Otter Config capability with same-origin browser check and site write access. Fails the active update, cancels the current run, and clears credential, enrollment, and passive state.',
+        ...human,
+        parameters: [{ ...idParam, description: 'Scanner ID' }],
+        responses: { '200': { description: '{revoked:true}' } },
+      },
+    },
+  },
+  {
+    path: '/otter/v1/scanners/:id/reenroll',
+    method: 'post',
+    handler: reenrollOtterScanner,
+    custom: {
+      openapi: {
+        summary: 'Re-enroll an Otter scanner',
+        description:
+          'Human Otter Config capability with same-origin browser check and site write access; the site must allow imports. Resets the scanner to unenrolled and issues a new 15-minute enrollment token.',
+        ...human,
+        parameters: [{ ...idParam, description: 'Scanner ID' }],
+        responses: { '200': { description: '{controllerUrl,enrollmentToken,expiresAt}' } },
+      },
+    },
+  },
+  {
+    path: '/otter/v1/enroll',
+    method: 'post',
+    handler: enrollOtter,
+    custom: {
+      openapi: {
+        summary: 'Enroll a scanner (enrollment token)',
+        description:
+          'First contact: the single-use enrollment token (at least 40 characters) is sent in the JSON body, together with the scanner report (version, build target, OS version, capabilities, interfaces, computer name, at most 32 network adapters). Atomically claimed; issues a machine credential valid 365 days. Body up to 64 KiB.',
+        security: [],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                required: ['token'],
+                properties: {
+                  token: {
+                    type: 'string',
+                    minLength: 40,
+                    description: 'Single-use enrollment token',
+                  },
+                  version: { type: 'string', maxLength: 64 },
+                  buildTarget: { type: 'string' },
+                  osVersion: { type: 'string', maxLength: 256 },
+                  computerName: { type: 'string', maxLength: 256 },
+                  networkAdapters: { type: 'array', maxItems: 32, items: { type: 'object' } },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          '201': {
+            description:
+              '{credential,credentialExpiresAt,scanner:{id,name,site}}; the credential is shown once',
+          },
+          '400': { description: 'Invalid scanner report' },
+          '401': { description: 'Invalid, expired, or already used enrollment token' },
+          '409': { description: 'Token consumed concurrently' },
+        },
+      },
+    },
+  },
+  {
+    path: '/otter/v1/poll',
+    method: 'post',
+    handler: pollOtter,
+    custom: {
+      openapi: {
+        summary: 'Poll for work (scanner heartbeat)',
+        description:
+          'Machine credential. Sends the bounded scanner report (lastSeenAt is written at most once per minute) and atomically receives at most one assignment: a run with its configuration snapshot and decrypted profile credentials under a 30-minute lease, a pending update, a cancellation, passive-discovery idle policy, or idle with retryAfterSeconds 30. Due schedule occurrences are created transactionally during polling.',
+        ...scanner,
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                description:
+                  'Scanner report: version, buildTarget, osVersion, capabilities, interfaces, computerName, networkAdapters (bounded)',
+              },
+            },
+          },
+        },
+        responses: {
+          '200': {
+            description:
+              "{action:'run'|'update'|'cancel'|'idle', ...}; run includes {id,configuration,credentials,leaseExpiresAt,uploadPath:'/api/asset-imports'}",
+          },
+          '400': { description: 'Invalid scanner report' },
+        },
+      },
+    },
+  },
+  {
+    path: '/otter/v1/passive-status',
+    method: 'post',
+    handler: passiveStatus,
+    custom: {
+      openapi: {
+        summary: 'Report a passive-discovery batch',
+        description:
+          'Machine credential. Versioned passive-v1 report (batchId, configurationId, policy generation, interface, window, at most 500 senders, body up to 256,000 bytes) or the final acknowledgement. The payload contract is authoritative in otter_management.md (Passive discovery) and the canonical passive-status schema. A queued report returns 202, an applied or duplicate report 200, ID reuse with different content 409, and a second pending batch 429.',
+        ...scanner,
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                required: [
+                  'version',
+                  'batchId',
+                  'configurationId',
+                  'generation',
+                  'interface',
+                  'from',
+                  'to',
+                  'senders',
+                ],
+                properties: {
+                  version: { type: 'integer', enum: [1] },
+                  batchId: { type: 'string', format: 'uuid' },
+                  configurationId: { type: 'string' },
+                  generation: { type: 'string' },
+                  senders: { type: 'array', maxItems: 500, items: { type: 'object' } },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          '200': { description: 'Report applied or duplicate ({queued:false,...})' },
+          '202': { description: 'Report queued for application ({queued:true,status:"accepted"})' },
+          '400': { description: 'Validation failed' },
+          '403': {
+            description:
+              'No current passive policy for this scanner (PASSIVE_NOT_AUTHORIZED) or policy mismatch',
+          },
+          '409': { description: 'Batch ID reused with different content' },
+          '429': { description: 'A previous batch is still pending' },
+        },
+      },
+    },
+  },
+  {
+    path: '/otter/v1/credentials/rotate',
+    method: 'post',
+    handler: rotateOtterCredential,
+    custom: {
+      openapi: {
+        summary: 'Rotate the scanner machine credential',
+        description:
+          'Machine credential. Replaces the credential hash immediately (the old credential stops working) and returns the new credential with a 365-day expiry, shown once.',
+        ...scanner,
+        responses: { '200': { description: '{credential,credentialExpiresAt}' } },
+      },
+    },
+  },
+  {
+    path: '/otter/v1/profiles/:id/credentials',
+    method: 'get',
+    handler: getOtterCredentials,
+    custom: {
+      openapi: {
+        summary: 'Read profile credential state',
+        description:
+          'Human Otter Config capability plus read access to the profile site. Returns redacted credential metadata (type, username/context, revision); secret values are never returned.',
+        ...human,
+        parameters: [{ ...idParam, description: 'Otter configuration (profile) ID' }],
+        responses: { '200': { description: '{credentialsConfigured,revision,entries}' } },
+      },
+    },
+  },
+  {
+    path: '/otter/v1/profiles/:id/credentials',
+    method: 'post',
+    handler: saveOtterCredentials,
+    custom: {
+      openapi: {
+        summary: 'Set profile SNMP/OPC UA credentials',
+        description:
+          'Human Otter Config capability with same-origin browser check and site write access. Adds, replaces, removes, or clears encrypted profile credentials under optimistic revision control (stale revision 409). Credentials are encrypted at rest and never returned; body up to 32 KiB.',
+        ...human,
+        parameters: [{ ...idParam, description: 'Otter configuration (profile) ID' }],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                required: ['revision', 'action'],
+                properties: {
+                  revision: {
+                    type: 'string',
+                    description: 'Revision from the credential state read',
+                  },
+                  action: { type: 'string', enum: ['add', 'replace', 'remove', 'clear'] },
+                  id: { type: 'string' },
+                  credentials: { type: 'array', items: { type: 'object' } },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          '200': { description: 'Updated credential state (no secret values)' },
+          '400': { description: 'Invalid credential entry' },
+          '409': { description: 'Stale revision or duplicate entry' },
+        },
+      },
+    },
+  },
+  {
+    path: '/otter/v1/runs',
+    method: 'post',
+    handler: runOtterNow,
+    custom: {
+      openapi: {
+        summary: 'Queue a manual scanner run',
+        description:
+          'Human Otter Config capability with same-origin browser check and write access to the scanner site. Snapshots configuration, encrypted credentials, and import overrides for the run. At most 20 queued runs per scanner.',
+        ...human,
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                required: ['scannerID', 'profileID'],
+                properties: {
+                  scannerID: { type: 'string' },
+                  profileID: {
+                    type: 'string',
+                    description: 'Otter configuration ID of the same scanner and site',
+                  },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          '201': { description: '{id,status:"queued"}' },
+          '400': {
+            description:
+              'Profile does not belong to the scanner/site, scanner version too old for a disabled protocol option, or scanner lacks self-report-v1 capability',
+          },
+          '409': { description: 'Scanner disabled' },
+          '429': { description: '20 queued runs reached' },
+        },
+      },
+    },
+  },
+  {
+    path: '/otter/v1/runs/:id/cancel',
+    method: 'post',
+    handler: cancelOtterRun,
+    custom: {
+      openapi: {
+        summary: 'Cancel a queued scanner run',
+        description:
+          'Human Otter Config capability with same-origin browser check and site write access. Queued runs are cancelled; assigned or running runs become cancel-requested and the scanner learns of it on its next poll. Note: no current UI or scanner client calls this endpoint.',
+        ...human,
+        parameters: [{ ...idParam, description: 'Run ID' }],
+        responses: {
+          '200': {
+            description: '{status} (cancelled, cancel-requested, or unchanged terminal status)',
+          },
+        },
+      },
+    },
+  },
+  {
+    path: '/otter/v1/runs/:id/start',
+    method: 'post',
+    handler: startOtterRun,
+    custom: {
+      openapi: {
+        summary: 'Start an assigned scanner run',
+        description:
+          'Machine credential of the run owner with a current lease. Marks the run running and grants a 30-minute lease; idempotent when already running.',
+        ...scanner,
+        parameters: [{ ...idParam, description: 'Run ID' }],
+        responses: {
+          '200': { description: "{status:'running',scanner}" },
+          '409': {
+            description: 'Run is not assigned/running, lease expired, or the site blocks imports',
+          },
+        },
+      },
+    },
+  },
+  {
+    path: '/otter/v1/runs/:id/heartbeat',
+    method: 'post',
+    handler: heartbeatOtterRun,
+    custom: {
+      openapi: {
+        summary: 'Heartbeat a running scanner run',
+        description:
+          'Machine credential of the run owner with a current lease. Renews the 30-minute lease and reports progress 0-100; a blocked-import site cancels the run instead.',
+        ...scanner,
+        parameters: [{ ...idParam, description: 'Run ID' }],
+        requestBody: {
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                properties: { progress: { type: 'integer', minimum: 0, maximum: 100 } },
+              },
+            },
+          },
+        },
+        responses: {
+          '200': { description: '{cancelRequested,leaseExpiresAt}' },
+          '400': { description: 'Invalid progress' },
+          '409': { description: 'Run no longer active or lease expired' },
+        },
+      },
+    },
+  },
+  {
+    path: '/otter/v1/runs/:id/finish',
+    method: 'post',
+    handler: finishOtterRun,
+    custom: {
+      openapi: {
+        summary: 'Finish a scanner run',
+        description:
+          'Machine credential of the run owner with a current lease. Reports the terminal outcome; a failed run without a message receives an explicit missing-details fallback. Terminal reports are idempotent. importID, when sent, must belong to this scanner and run.',
+        ...scanner,
+        parameters: [{ ...idParam, description: 'Run ID' }],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                required: ['status'],
+                properties: {
+                  status: { type: 'string', enum: ['completed', 'partial', 'failed', 'cancelled'] },
+                  message: { type: 'string', maxLength: 4000 },
+                  importID: { type: 'string' },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          '200': { description: '{status}' },
+          '400': { description: 'Invalid status, message, or importID' },
+          '409': { description: 'Lease expired' },
+        },
+      },
+    },
+  },
 ]

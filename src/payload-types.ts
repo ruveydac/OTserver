@@ -88,6 +88,7 @@ export interface Config {
     'otter-profiles': OtterProfile;
     'otter-schedules': OtterSchedule;
     'otter-runs': OtterRun;
+    'otter-passive-facts': OtterPassiveFact;
     'user-roles': UserRole;
     users: User;
     'asset-observations': AssetObservation;
@@ -130,6 +131,7 @@ export interface Config {
     'otter-profiles': OtterProfilesSelect<false> | OtterProfilesSelect<true>;
     'otter-schedules': OtterSchedulesSelect<false> | OtterSchedulesSelect<true>;
     'otter-runs': OtterRunsSelect<false> | OtterRunsSelect<true>;
+    'otter-passive-facts': OtterPassiveFactsSelect<false> | OtterPassiveFactsSelect<true>;
     'user-roles': UserRolesSelect<false> | UserRolesSelect<true>;
     users: UsersSelect<false> | UsersSelect<true>;
     'asset-observations': AssetObservationsSelect<false> | AssetObservationsSelect<true>;
@@ -172,6 +174,7 @@ export interface Config {
       'vulnerability-feed-sync-v1': TaskVulnerabilityFeedSyncV1;
       'vulnerability-feed-auto-sync-v1': TaskVulnerabilityFeedAutoSyncV1;
       'import-v1': TaskImportV1;
+      'passive-status-v1': TaskPassiveStatusV1;
       'maintenance-v1': TaskMaintenanceV1;
       'reapply-asset-classes-v1': TaskReapplyAssetClassesV1;
       'reapply-asset-tags-v1': TaskReapplyAssetTagsV1;
@@ -620,6 +623,7 @@ export interface Asset {
         | 'profinet'
         | 'profinet-pnio'
         | 'opc-ua'
+        | 'self-report'
         | 'smb'
         | 's7'
         | 'other'
@@ -751,6 +755,7 @@ export interface VirtualSystem {
         | 'profinet'
         | 'profinet-pnio'
         | 'opc-ua'
+        | 'self-report'
         | 'smb'
         | 's7'
         | 'other'
@@ -1171,6 +1176,9 @@ export interface OtterScanner {
   enabled?: boolean | null;
   enrolledAt?: string | null;
   lastSeenAt?: string | null;
+  passiveStatus?:
+    ('disabled' | 'listening' | 'partial' | 'captureUnavailable' | 'adapterUnavailable' | 'policyRejected') | null;
+  passiveDropped?: number | null;
   version?: string | null;
   osVersion?: string | null;
   buildTarget?: string | null;
@@ -1211,6 +1219,22 @@ export interface OtterScanner {
   enrollmentExpiresAt?: string | null;
   credentialHash?: string | null;
   credentialExpiresAt?: string | null;
+  passiveBatchId?: string | null;
+  passiveBatchDigest?: string | null;
+  passiveBatchReceivedAt?: string | null;
+  passiveAppliedAt?: string | null;
+  /**
+   * Senders and segments seen in passive reports that do not resolve to a known asset.
+   */
+  passiveUnresolved?:
+    | {
+        [k: string]: unknown;
+      }
+    | unknown[]
+    | string
+    | number
+    | boolean
+    | null;
   updatedAt: string;
   createdAt: string;
 }
@@ -1296,7 +1320,19 @@ export interface OtterProfile {
      */
     sourceMac?: string | null;
     /**
-     * Disables S7, EtherNet/IP, BACnet, FINS, Fox, DNP3, IEC 61850, NetBIOS, SMB, RPC, and OPC UA. ARP, PROFINET, SNMP, LLDP, and CDP are controlled separately.
+     * Permit idle passive capture between managed scans when this configuration is the scanner’s active passive policy.
+     */
+    passiveEnabled?: boolean | null;
+    /**
+     * Minutes between passive status reports while idle, from 1 to 1,440.
+     */
+    reportMinutes?: number | null;
+    /**
+     * Resolve this configuration for idle passive capture when several passive-enabled configurations share the scanner and site.
+     */
+    passiveIdle?: boolean | null;
+    /**
+     * Disables S7, EtherNet/IP, Modbus TCP, BACnet, FINS, Fox, DNP3, IEC 61850, NetBIOS, SMB, RPC, and OPC UA. ARP, PROFINET, SNMP, LLDP, and CDP are controlled separately.
      */
     noProtocols?: boolean | null;
     noArp?: boolean | null;
@@ -1323,6 +1359,14 @@ export interface OtterProfile {
     noSnmp?: boolean | null;
     noLldp?: boolean | null;
     noCdp?: boolean | null;
+    /**
+     * Disables safe read-only Modbus TCP FC 0x2B/0x0E and FC 0x11 device identification on TCP/502.
+     */
+    noModbusTcp?: boolean | null;
+    /**
+     * Report the local scanner host’s own operating system, hardware, and network adapter details as a high-quality self-report observation. Requires a scanner supporting self-report-v1.
+     */
+    selfReport?: boolean | null;
     /**
      * Optional six-octet AMS NetID. Leave empty to derive it from the selected adapter.
      */
@@ -1446,6 +1490,42 @@ export interface OtterRelease {
   focalY?: number | null;
 }
 /**
+ * Port and advertisement evidence captured between managed scans.
+ *
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "otter-passive-facts".
+ */
+export interface OtterPassiveFact {
+  id: string;
+  site: string | Site;
+  scanner: string | OtterScanner;
+  configuration?: (string | null) | OtterProfile;
+  senderMac: string;
+  segment: string;
+  interface?: string | null;
+  protocol: 'lldp' | 'cdp' | 'profinet-dcp';
+  chassisId?: string | null;
+  portId?: string | null;
+  /**
+   * Protocol-reported attributes retained as opaque evidence.
+   */
+  facts?:
+    | {
+        [k: string]: unknown;
+      }
+    | unknown[]
+    | string
+    | number
+    | boolean
+    | null;
+  withdrawn?: boolean | null;
+  firstSeen?: string | null;
+  lastSeen?: string | null;
+  factKey?: string | null;
+  updatedAt: string;
+  createdAt: string;
+}
+/**
  * Assign read or write access to a site and every site underneath it.
  *
  * This interface was referenced by `Config`'s JSON-Schema
@@ -1476,6 +1556,7 @@ export interface UserRole {
         id?: string | null;
       }[]
     | null;
+  referenceRevision?: number | null;
   updatedAt: string;
   createdAt: string;
 }
@@ -1915,7 +1996,7 @@ export interface PayloadMcpApiKey {
      */
     getCveDetails?: boolean | null;
     /**
-     * Count accessible active assets and open findings. Rank by stored count or by known exploitation and CVSS severity; a partial response is labeled.
+     * Count accessible active assets and open findings. Rank by stored count, or by known exploitation and CVSS severity within the top candidates by count; a partial response is labeled.
      */
     getVulnerabilitySummary?: boolean | null;
     /**
@@ -2039,6 +2120,7 @@ export interface PayloadJob {
           | 'vulnerability-feed-sync-v1'
           | 'vulnerability-feed-auto-sync-v1'
           | 'import-v1'
+          | 'passive-status-v1'
           | 'maintenance-v1'
           | 'reapply-asset-classes-v1'
           | 'reapply-asset-tags-v1';
@@ -2082,6 +2164,7 @@ export interface PayloadJob {
         | 'vulnerability-feed-sync-v1'
         | 'vulnerability-feed-auto-sync-v1'
         | 'import-v1'
+        | 'passive-status-v1'
         | 'maintenance-v1'
         | 'reapply-asset-classes-v1'
         | 'reapply-asset-tags-v1'
@@ -2734,6 +2817,8 @@ export interface OtterScannersSelect<T extends boolean = true> {
   enabled?: T;
   enrolledAt?: T;
   lastSeenAt?: T;
+  passiveStatus?: T;
+  passiveDropped?: T;
   version?: T;
   osVersion?: T;
   buildTarget?: T;
@@ -2758,6 +2843,11 @@ export interface OtterScannersSelect<T extends boolean = true> {
   enrollmentExpiresAt?: T;
   credentialHash?: T;
   credentialExpiresAt?: T;
+  passiveBatchId?: T;
+  passiveBatchDigest?: T;
+  passiveBatchReceivedAt?: T;
+  passiveAppliedAt?: T;
+  passiveUnresolved?: T;
   updatedAt?: T;
   createdAt?: T;
 }
@@ -2816,6 +2906,9 @@ export interface OtterProfilesSelect<T extends boolean = true> {
         targets?: T;
         interface?: T;
         sourceMac?: T;
+        passiveEnabled?: T;
+        reportMinutes?: T;
+        passiveIdle?: T;
         noProtocols?: T;
         noArp?: T;
         noProfinet?: T;
@@ -2838,6 +2931,8 @@ export interface OtterProfilesSelect<T extends boolean = true> {
         noSnmp?: T;
         noLldp?: T;
         noCdp?: T;
+        noModbusTcp?: T;
+        selfReport?: T;
         adsSourceNetId?: T;
         adsTargetNetIds?: T;
         adsPorts?: T;
@@ -2903,6 +2998,28 @@ export interface OtterRunsSelect<T extends boolean = true> {
 }
 /**
  * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "otter-passive-facts_select".
+ */
+export interface OtterPassiveFactsSelect<T extends boolean = true> {
+  site?: T;
+  scanner?: T;
+  configuration?: T;
+  senderMac?: T;
+  segment?: T;
+  interface?: T;
+  protocol?: T;
+  chassisId?: T;
+  portId?: T;
+  facts?: T;
+  withdrawn?: T;
+  firstSeen?: T;
+  lastSeen?: T;
+  factKey?: T;
+  updatedAt?: T;
+  createdAt?: T;
+}
+/**
+ * This interface was referenced by `Config`'s JSON-Schema
  * via the `definition` "user-roles_select".
  */
 export interface UserRolesSelect<T extends boolean = true> {
@@ -2917,6 +3034,7 @@ export interface UserRolesSelect<T extends boolean = true> {
         access?: T;
         id?: T;
       };
+  referenceRevision?: T;
   updatedAt?: T;
   createdAt?: T;
 }
@@ -3342,6 +3460,10 @@ export interface ApplicationSetting {
    * Controls new queued import submissions and retries. Jobs already accepted continue processing. The deployment default uses OTSERVER_QUEUED_IMPORTS.
    */
   queuedImports?: ('deployment' | 'enabled' | 'disabled') | null;
+  /**
+   * Process passive discovery reports on the import worker queue instead of inline. Disabling applies reports inline; reports are never discarded.
+   */
+  queuePassiveStatus?: boolean | null;
   assetImportCleanup?: {
     /**
      * The maintenance worker checks this policy weekly. Import records remain. Only completed import files are removed; pending, running, and failed imports keep their files.
@@ -3404,6 +3526,7 @@ export interface ApplicationSettingsSelect<T extends boolean = true> {
       };
   controllerURL?: T;
   queuedImports?: T;
+  queuePassiveStatus?: T;
   assetImportCleanup?:
     | T
     | {
@@ -3502,6 +3625,28 @@ export interface TaskImportV1 {
   input: {
     version: number;
     importID: string;
+  };
+  output?: unknown;
+}
+/**
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "TaskPassive-status-v1".
+ */
+export interface TaskPassiveStatusV1 {
+  input: {
+    version: number;
+    scannerID: string;
+    batchID: string;
+    digest: string;
+    batch:
+      | {
+          [k: string]: unknown;
+        }
+      | unknown[]
+      | string
+      | number
+      | boolean
+      | null;
   };
   output?: unknown;
 }

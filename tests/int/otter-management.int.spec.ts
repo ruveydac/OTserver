@@ -8,7 +8,7 @@ import {
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { beforeAll, describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
 import config from '@/payload.config'
 import { siteTypeID } from '../siteType'
 import { ensureAdminRole } from '../../src/collections/UserRoles'
@@ -29,6 +29,7 @@ import {
   heartbeatOtterRun,
   otterOverview,
   pollOtter,
+  passiveStatus,
   queueOtterUpdates,
   reportOtterUpdate,
   reenrollOtterScanner,
@@ -38,6 +39,13 @@ import {
   saveOtterCredentials,
   startOtterRun,
 } from '../../src/otter/controller'
+import {
+  executePassiveStatus,
+  PASSIVE_CAPABILITY,
+  type PassiveBatch,
+  type PassiveJobInput,
+  type PassivePolicy,
+} from '../../src/otter/passive'
 
 let payload: Payload
 
@@ -198,6 +206,356 @@ describe('Otter management controller', () => {
     }
   })
 
+  it('applies queued and inline passive status once, rechecking policy and scanner authorization', async () => {
+    const oldEncryptionKey = process.env.OTSERVER_OTTER_ENCRYPTION_KEY
+    const originalSettings = await payload.findGlobal({
+      slug: 'application-settings',
+      overrideAccess: true,
+    })
+    const originalQueueSetting = originalSettings.queuePassiveStatus ?? true
+    const credential = newToken()
+    const siteType = await payload.find({
+      collection: 'site-types',
+      depth: 0,
+      limit: 1,
+      overrideAccess: true,
+      where: { key: { equals: 'area' } },
+    })
+    const area = siteType.docs[0]!
+    const originalBlockImports = area.blockImports === true
+    let siteID: string | undefined
+    let scannerID: string | undefined
+    let profileID: string | undefined
+    let adminID: string | undefined
+    const senderMac = '02:00:00:00:00:21'
+    const adapterMac = '02:00:00:00:00:11'
+
+    try {
+      process.env.OTSERVER_OTTER_ENCRYPTION_KEY = 'c'.repeat(64)
+      const site = await payload.create({
+        collection: 'sites',
+        data: { name: `Passive site ${randomUUID()}`, type: area.id },
+      })
+      siteID = site.id
+      const adminRole = await ensureAdminRole(payload)
+      const admin = await payload.create({
+        collection: 'users',
+        data: {
+          email: `passive-admin-${randomUUID()}@example.test`,
+          name: 'Passive test administrator',
+          password: randomUUID(),
+          role: adminRole.id,
+        },
+      })
+      adminID = admin.id
+      const scanner = await payload.create({
+        collection: 'otter-scanners',
+        context: { otterScannerUpdate: true },
+        data: {
+          name: 'Passive test scanner',
+          site: site.id,
+          enabled: true,
+          capabilities: [PASSIVE_CAPABILITY],
+          interfaces: ['eth0'],
+          networkAdapters: [
+            {
+              name: 'eth0',
+              friendlyName: 'Passive adapter',
+              description: 'Passive adapter',
+              macAddress: adapterMac,
+              ipAddresses: ['192.0.2.2'],
+            },
+          ],
+          credentialHash: tokenDigest(credential),
+          credentialExpiresAt: new Date(Date.now() + 60 * 60_000).toISOString(),
+        },
+        overrideAccess: true,
+      })
+      scannerID = scanner.id
+      const profile = await payload.create({
+        collection: 'otter-profiles',
+        data: {
+          name: 'Passive test configuration',
+          site: site.id,
+          scanner: scanner.id,
+          configuration: {
+            targets: ['192.0.2.0/24'],
+            interface: 'eth0',
+            passiveEnabled: true,
+            passiveIdle: true,
+          },
+        },
+        overrideAccess: false,
+        user: admin,
+      })
+      profileID = profile.id
+
+      const setQueue = async (queuePassiveStatus: boolean) =>
+        payload.updateGlobal({
+          slug: 'application-settings',
+          data: { queuePassiveStatus },
+          overrideAccess: true,
+        })
+      await setQueue(true)
+      const poll = await pollOtter(
+        await request('/otter/v1/poll', { body: {}, token: `Otter ${credential}` }),
+      )
+      const { passive: policy } = (await poll.json()) as { passive: PassivePolicy }
+      const captureTime = Date.now() - 30_000
+      const makeBatch = (vlan: number, offset: number): PassiveBatch => {
+        const observedAt = new Date(captureTime + offset * 1000).toISOString()
+        return {
+          version: 1,
+          batchId: randomUUID(),
+          configurationId: policy.configurationId,
+          generation: policy.generation,
+          interface: policy.interface,
+          from: new Date(captureTime - 60_000).toISOString(),
+          to: observedAt,
+          senders: [
+            {
+              mac: senderMac,
+              segment: 'untagged',
+              seenAt: observedAt,
+              protocols: ['lldp'],
+              addresses: [],
+              ports: [
+                {
+                  source: 'lldp',
+                  chassis: { type: 'mac', value: senderMac },
+                  port: { type: 'interfaceName', value: 'port-3' },
+                  observedAt,
+                  set: { portVlanId: vlan },
+                },
+              ],
+            },
+          ],
+        }
+      }
+      const submit = async (batch: PassiveBatch) =>
+        passiveStatus(
+          await request('/otter/v1/passive-status', {
+            body: batch,
+            token: `Otter ${credential}`,
+          }),
+        )
+      const jobFor = async (batch: PassiveBatch): Promise<PassiveJobInput> => {
+        const current = await payload.findByID({
+          collection: 'otter-scanners',
+          id: scanner.id,
+          depth: 0,
+          overrideAccess: true,
+        })
+        return {
+          batch,
+          batchID: batch.batchId,
+          digest: current.passiveBatchDigest!,
+          scannerID: scanner.id,
+          version: 1,
+        }
+      }
+
+      const firstBatch = makeBatch(20, 0)
+      expect((await submit(firstBatch)).status).toBe(202)
+      expect((await submit(firstBatch)).status).toBe(202)
+      await executePassiveStatus(payload, await jobFor(firstBatch))
+      const facts = await payload.find({
+        collection: 'otter-passive-facts',
+        depth: 0,
+        limit: 10,
+        overrideAccess: true,
+        where: { scanner: { equals: scanner.id } },
+      })
+      expect(facts.docs).toHaveLength(1)
+      expect(facts.docs[0]).toMatchObject({
+        site: site.id,
+        senderMac,
+        facts: { portVlanId: 20 },
+      })
+      expect(
+        (
+          await payload.findByID({
+            collection: 'otter-scanners',
+            id: scanner.id,
+            depth: 0,
+            overrideAccess: true,
+          })
+        ).passiveUnresolved,
+      ).toHaveLength(1)
+      const factAudits = async () =>
+        payload.find({
+          collection: 'audit-logs',
+          limit: 100,
+          overrideAccess: true,
+          where: {
+            and: [
+              { site: { equals: site.id } },
+              { targetCollection: { equals: 'otter-passive-facts' } },
+              { actorType: { equals: 'otter' } },
+            ],
+          },
+        })
+      const auditCount = (await factAudits()).totalDocs
+      expect(auditCount).toBeGreaterThan(0)
+      expect((await submit(firstBatch)).status).toBe(200)
+      expect((await factAudits()).totalDocs).toBe(auditCount)
+
+      const blockedBatch = makeBatch(30, 1)
+      expect((await submit(blockedBatch)).status).toBe(202)
+      const find = payload.find.bind(payload)
+      const race = vi.spyOn(payload, 'find').mockImplementationOnce(async (args) => {
+        const result = await find(args)
+        if (args.collection === 'otter-profiles')
+          await payload.update({
+            collection: 'site-types',
+            id: area.id,
+            data: { blockImports: true },
+            overrideAccess: true,
+          })
+        return result
+      })
+      try {
+        await executePassiveStatus(payload, await jobFor(blockedBatch))
+      } finally {
+        race.mockRestore()
+        await payload.update({
+          collection: 'site-types',
+          id: area.id,
+          data: { blockImports: originalBlockImports },
+          overrideAccess: true,
+        })
+      }
+      expect(
+        (
+          await payload.findByID({
+            collection: 'otter-scanners',
+            id: scanner.id,
+            depth: 0,
+            overrideAccess: true,
+          })
+        ).passiveBatchId,
+      ).toBeNull()
+      expect(
+        (
+          await payload.findByID({
+            collection: 'otter-passive-facts',
+            id: facts.docs[0]!.id,
+            depth: 0,
+            overrideAccess: true,
+          })
+        ).facts,
+      ).toMatchObject({ portVlanId: 20 })
+
+      await setQueue(false)
+      const inlinePolicyResponse = await pollOtter(
+        await request('/otter/v1/poll', { body: {}, token: `Otter ${credential}` }),
+      )
+      const { passive: inlinePolicy } = (await inlinePolicyResponse.json()) as {
+        passive: PassivePolicy
+      }
+      const inlineBatch = {
+        ...makeBatch(40, 2),
+        generation: inlinePolicy.generation,
+      }
+      expect((await submit(inlineBatch)).status).toBe(200)
+      expect(
+        (
+          await payload.findByID({
+            collection: 'otter-passive-facts',
+            id: facts.docs[0]!.id,
+            depth: 0,
+            overrideAccess: true,
+          })
+        ).facts,
+      ).toMatchObject({ portVlanId: 40 })
+      const inlineAuditCount = (await factAudits()).totalDocs
+      expect(
+        (
+          await submit({
+            ...makeBatch(30, 1),
+            generation: inlinePolicy.generation,
+          })
+        ).status,
+      ).toBe(200)
+      expect(
+        (
+          await payload.findByID({
+            collection: 'otter-passive-facts',
+            id: facts.docs[0]!.id,
+            depth: 0,
+            overrideAccess: true,
+          })
+        ).facts,
+      ).toMatchObject({ portVlanId: 40 })
+      expect((await factAudits()).totalDocs).toBe(inlineAuditCount)
+      expect(
+        (
+          await payload.find({
+            collection: 'asset-imports',
+            limit: 10,
+            overrideAccess: true,
+            where: { site: { equals: site.id } },
+          })
+        ).docs,
+      ).toHaveLength(0)
+      expect((await factAudits()).totalDocs).toBeGreaterThan(auditCount)
+
+      await setQueue(true)
+      const revokedBatch = makeBatch(50, 3)
+      expect((await submit(revokedBatch)).status).toBe(202)
+      await payload.update({
+        collection: 'otter-scanners',
+        context: { otterScannerUpdate: true },
+        id: scanner.id,
+        data: { enabled: false },
+        overrideAccess: true,
+      })
+      await expect(executePassiveStatus(payload, await jobFor(revokedBatch))).rejects.toMatchObject(
+        {
+          status: 403,
+        },
+      )
+      expect(
+        (
+          await payload.findByID({
+            collection: 'otter-passive-facts',
+            id: facts.docs[0]!.id,
+            depth: 0,
+            overrideAccess: true,
+          })
+        ).facts,
+      ).toMatchObject({ portVlanId: 40 })
+    } finally {
+      await payload.updateGlobal({
+        slug: 'application-settings',
+        data: { queuePassiveStatus: originalQueueSetting },
+        overrideAccess: true,
+      })
+      await payload.update({
+        collection: 'site-types',
+        id: area.id,
+        data: { blockImports: originalBlockImports },
+        overrideAccess: true,
+      })
+      if (scannerID) {
+        await payload.delete({
+          collection: 'otter-passive-facts',
+          where: { scanner: { equals: scannerID } },
+          overrideAccess: true,
+        })
+        await payload.db.collections['payload-jobs'].deleteMany({ taskSlug: 'passive-status-v1' })
+      }
+      if (profileID)
+        await payload.delete({ collection: 'otter-profiles', id: profileID, overrideAccess: true })
+      if (scannerID)
+        await payload.delete({ collection: 'otter-scanners', id: scannerID, overrideAccess: true })
+      if (siteID) await payload.delete({ collection: 'sites', id: siteID, overrideAccess: true })
+      if (adminID) await payload.delete({ collection: 'users', id: adminID, overrideAccess: true })
+      if (oldEncryptionKey === undefined) delete process.env.OTSERVER_OTTER_ENCRYPTION_KEY
+      else process.env.OTSERVER_OTTER_ENCRYPTION_KEY = oldEncryptionKey
+    }
+  })
+
   it('enrolls once, delivers encrypted profile credentials, and completes a managed run', async () => {
     const oldURL = process.env.OTSERVER_PUBLIC_URL
     const oldKey = process.env.OTSERVER_OTTER_ENCRYPTION_KEY
@@ -215,6 +573,8 @@ describe('Otter management controller', () => {
     let userID: string | undefined
     let readerRoleID: string | undefined
     let readerID: string | undefined
+    let noWriteRoleID: string | undefined
+    let noWriteUserID: string | undefined
     let adminID: string | undefined
     let scannerID: string | undefined
     let foreignScannerID: string | undefined
@@ -350,6 +710,34 @@ describe('Otter management controller', () => {
           ),
         ).rejects.toMatchObject({ status: 503 })
       }
+      process.env.OTSERVER_PUBLIC_URL = configuredURL
+      const warn = vi.spyOn(payload.logger, 'warn').mockImplementation(() => {})
+      process.env.OTSERVER_PUBLIC_URL = 'not a parsable url'
+      try {
+        await queueOtterUpdates(
+          await request('/otter/v1/updates', { body: {}, token: `JWT ${login.token}` }),
+        )
+      } catch {
+        // The malformed configuration is the subject; the response is incidental.
+      }
+      expect(warn).toHaveBeenCalledWith(
+        expect.objectContaining({ event: 'otter.controller-url.invalid' }),
+      )
+      // The invalid-configuration warning is reported once per process, not per request.
+      try {
+        await queueOtterUpdates(
+          await request('/otter/v1/updates', { body: {}, token: `JWT ${login.token}` }),
+        )
+      } catch {
+        // The repeat request only proves the warning is not emitted twice.
+      }
+      expect(
+        warn.mock.calls.filter(
+          (call) =>
+            (call[0] as { event?: string } | undefined)?.event === 'otter.controller-url.invalid',
+        ),
+      ).toHaveLength(1)
+      warn.mockRestore()
       process.env.OTSERVER_PUBLIC_URL = configuredURL
       process.env.OTSERVER_PUBLIC_URL = 'http://scanner-host.example'
       await expect(
@@ -658,14 +1046,62 @@ describe('Otter management controller', () => {
             }),
           ),
         ).rejects.toMatchObject({ status: 400 })
-      await expect(
-        queueOtterUpdates(
-          await request('/otter/v1/updates', {
-            body: { version: nextVersion, scannerIDs: [foreignScannerID] },
-            token: `JWT ${login.token}`,
-          }),
-        ),
-      ).rejects.toMatchObject({ status: 409 })
+      const foreignQueue = await queueOtterUpdates(
+        await request('/otter/v1/updates', {
+          body: { version: nextVersion, scannerIDs: [foreignScannerID] },
+          token: `JWT ${login.token}`,
+        }),
+      )
+      expect(foreignQueue.status).toBe(202)
+      expect(await foreignQueue.json()).toMatchObject({
+        queued: [],
+        skipped: [
+          {
+            scannerID: foreignScannerID,
+            name: 'Other scanner',
+            reason: `no signed executable for version ${nextVersion} and its platform`,
+          },
+        ],
+      })
+      const missingQueue = await queueOtterUpdates(
+        await request('/otter/v1/updates', {
+          body: { version: nextVersion, scannerIDs: [randomUUID()] },
+          token: `JWT ${login.token}`,
+        }),
+      )
+      expect(missingQueue.status).toBe(202)
+      expect(await missingQueue.json()).toMatchObject({
+        queued: [],
+        skipped: [{ reason: 'not available or not accessible' }],
+      })
+      const mixedResponse = await queueOtterUpdates(
+        await request('/otter/v1/updates', {
+          body: { version: nextVersion, scannerIDs: [scannerID!, foreignScannerID!] },
+          token: `JWT ${login.token}`,
+        }),
+      )
+      expect(mixedResponse.status).toBe(202)
+      const mixed = (await mixedResponse.json()) as {
+        queued: Array<{ id: string; scannerID: string }>
+        skipped: Array<{ scannerID: string }>
+      }
+      expect(mixed.queued).toHaveLength(1)
+      expect(mixed.queued[0]!.scannerID).toBe(scannerID)
+      expect(mixed.skipped).toHaveLength(1)
+      expect(mixed.skipped[0]!.scannerID).toBe(foreignScannerID)
+      await payload.delete({
+        collection: 'otter-updates',
+        id: mixed.queued[0]!.id,
+        overrideAccess: true,
+        user,
+      })
+      await payload.update({
+        collection: 'otter-scanners',
+        context: { otterScannerUpdate: true },
+        data: { currentUpdate: null },
+        id: scannerID!,
+        overrideAccess: true,
+      })
       await payload.update({
         collection: 'otter-scanners',
         context: { otterScannerUpdate: true },
@@ -673,14 +1109,17 @@ describe('Otter management controller', () => {
         id: scannerID!,
         overrideAccess: true,
       })
-      await expect(
-        queueOtterUpdates(
-          await request('/otter/v1/updates', {
-            body: { version: nextVersion, scannerIDs: [scannerID] },
-            token: `JWT ${login.token}`,
-          }),
-        ),
-      ).rejects.toMatchObject({ status: 409 })
+      const currentQueue = await queueOtterUpdates(
+        await request('/otter/v1/updates', {
+          body: { version: nextVersion, scannerIDs: [scannerID] },
+          token: `JWT ${login.token}`,
+        }),
+      )
+      expect(currentQueue.status).toBe(202)
+      expect(await currentQueue.json()).toMatchObject({
+        queued: [],
+        skipped: [{ scannerID: scannerID, reason: 'already running this version or a newer one' }],
+      })
       await payload.update({
         collection: 'otter-scanners',
         context: { otterScannerUpdate: true },
@@ -755,14 +1194,84 @@ describe('Otter management controller', () => {
         }),
       )
       updateID = ((await queuedAgain.json()) as { queued: Array<{ id: string }> }).queued[0]!.id
-      await expect(
-        queueOtterUpdates(
-          await request('/otter/v1/updates', {
-            body: { version: nextVersion, scannerIDs: [scannerID] },
-            token: `JWT ${login.token}`,
-          }),
-        ),
-      ).rejects.toMatchObject({ status: 409 })
+      const activeQueue = await queueOtterUpdates(
+        await request('/otter/v1/updates', {
+          body: { version: nextVersion, scannerIDs: [scannerID] },
+          token: `JWT ${login.token}`,
+        }),
+      )
+      expect(activeQueue.status).toBe(202)
+      expect(await activeQueue.json()).toMatchObject({
+        queued: [],
+        skipped: [{ scannerID: scannerID, reason: 'already has an update queued or in progress' }],
+      })
+      // A scanner without the update capability is skipped before any update is queued.
+      await payload.update({
+        collection: 'otter-scanners',
+        context: { otterScannerUpdate: true },
+        data: { capabilities: ['scan-v2', 'controller-v1'] },
+        id: scannerID!,
+        overrideAccess: true,
+      })
+      const incompatibleQueue = await queueOtterUpdates(
+        await request('/otter/v1/updates', {
+          body: { version: nextVersion, scannerIDs: [scannerID] },
+          token: `JWT ${login.token}`,
+        }),
+      )
+      expect(incompatibleQueue.status).toBe(202)
+      expect(await incompatibleQueue.json()).toMatchObject({
+        queued: [],
+        skipped: [
+          {
+            scannerID: scannerID,
+            reason: 'not enrolled with a compatible update-capable Otter',
+          },
+        ],
+      })
+      await payload.update({
+        collection: 'otter-scanners',
+        context: { otterScannerUpdate: true },
+        data: { capabilities: ['scan-v2', 'controller-v1', 'update-v1'] },
+        id: scannerID!,
+        overrideAccess: true,
+      })
+      // Otter Config access without site write access cannot queue updates for that site.
+      const readOnlyEmail = `otter-readonly-${randomUUID()}@example.test`
+      const readOnlyRole = await payload.create({
+        collection: 'user-roles',
+        data: {
+          name: `Otter read-only ${randomUUID()}`,
+          otterConfig: true,
+          permissions: [{ site: site.id, access: 'read' }],
+        },
+      })
+      noWriteRoleID = readOnlyRole.id
+      const readOnlyUser = await payload.create({
+        collection: 'users',
+        data: {
+          email: readOnlyEmail,
+          name: 'Read-only Otter operator',
+          password,
+          role: readOnlyRole.id,
+        },
+      })
+      noWriteUserID = readOnlyUser.id
+      const readOnlyLogin = await payload.login({
+        collection: 'users',
+        data: { email: readOnlyEmail, password },
+      })
+      const readOnlyQueue = await queueOtterUpdates(
+        await request('/otter/v1/updates', {
+          body: { version: nextVersion, scannerIDs: [scannerID] },
+          token: `JWT ${readOnlyLogin.token}`,
+        }),
+      )
+      expect(readOnlyQueue.status).toBe(202)
+      expect(await readOnlyQueue.json()).toMatchObject({
+        queued: [],
+        skipped: [{ scannerID: scannerID, reason: 'no write access to its site' }],
+      })
       const wrongScannerReport = await routeRequest(
         '/otter/v1/updates',
         updateID,
@@ -1018,6 +1527,8 @@ describe('Otter management controller', () => {
             noSnmp: false,
             noCdp: false,
             noIoLink: false,
+            noModbusTcp: false,
+            selfReport: false,
           },
           assetOverrides: { assetOwner: 'Central owner' },
           customFieldOverrides: { [customField.id]: 7 },
@@ -1145,6 +1656,8 @@ describe('Otter management controller', () => {
       })
       expect(snapshot.configSnapshot).not.toHaveProperty('noCdp')
       expect(snapshot.configSnapshot).not.toHaveProperty('noIoLink')
+      expect(snapshot.configSnapshot).not.toHaveProperty('noModbusTcp')
+      expect(snapshot.configSnapshot).not.toHaveProperty('selfReport')
       expect(snapshot.importOverridesSnapshot).toMatchObject({
         assetOverrides: { assetOwner: 'Central owner' },
       })
@@ -1255,6 +1768,114 @@ describe('Otter management controller', () => {
       expect(ioLinkSnapshot.configSnapshot).toHaveProperty('noIoLink', true)
       await payload.delete({ collection: 'otter-runs', id: ioLinkRunID })
       await payload.update({
+        collection: 'otter-profiles',
+        id: profile.id,
+        data: {
+          configuration: {
+            targets: ['192.0.2.10'],
+            interface: 'eth0',
+            noSnmp: false,
+            noCdp: false,
+            noIoLink: false,
+            noModbusTcp: true,
+          },
+        },
+        overrideAccess: false,
+        user,
+      })
+      await expect(
+        runOtterNow(
+          await request('/otter/v1/runs', {
+            body: { scannerID, profileID: profile.id },
+            token: `JWT ${login.token}`,
+          }),
+        ),
+      ).rejects.toMatchObject({ status: 400 })
+      await payload.update({
+        collection: 'otter-scanners',
+        context: { otterScannerUpdate: true },
+        data: { version: '0.19.0' },
+        id: scannerID!,
+        overrideAccess: true,
+      })
+      await expect(
+        runOtterNow(
+          await request('/otter/v1/runs', {
+            body: { scannerID, profileID: profile.id },
+            token: `JWT ${login.token}`,
+          }),
+        ),
+      ).rejects.toMatchObject({ status: 400 })
+      await payload.update({
+        collection: 'otter-scanners',
+        context: { otterScannerUpdate: true },
+        data: { version: '0.20.0' },
+        id: scannerID!,
+        overrideAccess: true,
+      })
+      const modbusRun = await runOtterNow(
+        await request('/otter/v1/runs', {
+          body: { scannerID, profileID: profile.id },
+          token: `JWT ${login.token}`,
+        }),
+      )
+      const modbusRunID = ((await modbusRun.json()) as { id: string }).id
+      const modbusSnapshot = await payload.findByID({
+        collection: 'otter-runs',
+        id: modbusRunID,
+        depth: 0,
+      })
+      expect(modbusSnapshot.configSnapshot).toHaveProperty('noModbusTcp', true)
+      await payload.delete({ collection: 'otter-runs', id: modbusRunID })
+      await payload.update({
+        collection: 'otter-profiles',
+        id: profile.id,
+        data: {
+          configuration: {
+            targets: ['192.0.2.10'],
+            interface: 'eth0',
+            noSnmp: false,
+            noCdp: false,
+            noIoLink: false,
+            noModbusTcp: false,
+            selfReport: true,
+          },
+        },
+        overrideAccess: false,
+        user,
+      })
+      await expect(
+        runOtterNow(
+          await request('/otter/v1/runs', {
+            body: { scannerID, profileID: profile.id },
+            token: `JWT ${login.token}`,
+          }),
+        ),
+      ).rejects.toMatchObject({ status: 400 })
+      await payload.update({
+        collection: 'otter-scanners',
+        context: { otterScannerUpdate: true },
+        data: {
+          capabilities: ['scan-v2', 'controller-v1', 'update-v1', 'passive-v1', 'self-report-v1'],
+        },
+        id: scannerID!,
+        overrideAccess: true,
+      })
+      const selfReportRun = await runOtterNow(
+        await request('/otter/v1/runs', {
+          body: { scannerID, profileID: profile.id },
+          token: `JWT ${login.token}`,
+        }),
+      )
+      const selfReportRunID = ((await selfReportRun.json()) as { id: string }).id
+      const selfReportSnapshot = await payload.findByID({
+        collection: 'otter-runs',
+        id: selfReportRunID,
+        depth: 0,
+      })
+      expect(selfReportSnapshot.configSnapshot).toHaveProperty('selfReport', true)
+      await payload.delete({ collection: 'otter-runs', id: selfReportRunID })
+      await payload.update({
         collection: 'otter-scanners',
         context: { otterScannerUpdate: true },
         data: { version: '0.9.0' },
@@ -1271,6 +1892,8 @@ describe('Otter management controller', () => {
             noSnmp: false,
             noCdp: false,
             noIoLink: false,
+            noModbusTcp: false,
+            selfReport: false,
           },
         },
         overrideAccess: false,
@@ -2637,10 +3260,14 @@ describe('Otter management controller', () => {
           .catch(() => {})
       if (userID) await payload.delete({ collection: 'users', id: userID }).catch(() => {})
       if (readerID) await payload.delete({ collection: 'users', id: readerID }).catch(() => {})
+      if (noWriteUserID)
+        await payload.delete({ collection: 'users', id: noWriteUserID }).catch(() => {})
       if (adminID) await payload.delete({ collection: 'users', id: adminID }).catch(() => {})
       if (roleID) await payload.delete({ collection: 'user-roles', id: roleID }).catch(() => {})
       if (readerRoleID)
         await payload.delete({ collection: 'user-roles', id: readerRoleID }).catch(() => {})
+      if (noWriteRoleID)
+        await payload.delete({ collection: 'user-roles', id: noWriteRoleID }).catch(() => {})
       if (siteID) await payload.delete({ collection: 'sites', id: siteID }).catch(() => {})
       if (otherSiteID)
         await payload.delete({ collection: 'sites', id: otherSiteID }).catch(() => {})
@@ -2650,4 +3277,56 @@ describe('Otter management controller', () => {
       else process.env.OTSERVER_OTTER_ENCRYPTION_KEY = oldKey
     }
   }, 120_000)
+
+  it('expires every page of abandoned leases, not just the first hundred', async () => {
+    const site = await payload.create({
+      collection: 'sites',
+      data: { name: `Lease drain ${randomUUID()}`, type: await siteTypeID(payload) },
+    })
+    const scanner = await payload.create({
+      collection: 'otter-scanners',
+      data: { name: 'Lease drain scanner', site: site.id },
+    })
+    const created: string[] = []
+    try {
+      for (let index = 0; index < 105; index += 1) {
+        const run = await payload.create({
+          collection: 'otter-runs',
+          data: {
+            name: `Stale lease ${index}`,
+            site: site.id,
+            scanner: scanner.id,
+            status: 'assigned',
+            leaseExpiresAt: '2000-01-01T00:00:00.000Z',
+          },
+          overrideAccess: true,
+        })
+        created.push(String(run.id))
+      }
+      await expireOtterLeases(payload)
+      const remaining = await payload.find({
+        collection: 'otter-runs',
+        depth: 0,
+        limit: 0,
+        overrideAccess: true,
+        pagination: false,
+        where: {
+          and: [
+            { id: { in: created } },
+            { status: { in: ['assigned', 'running', 'cancel-requested'] } },
+          ],
+        },
+      })
+      expect(remaining.docs).toHaveLength(0)
+    } finally {
+      for (const id of created)
+        await payload.delete({ collection: 'otter-runs', id, overrideAccess: true }).catch(() => {})
+      await payload
+        .delete({ collection: 'otter-scanners', id: scanner.id, overrideAccess: true })
+        .catch(() => {})
+      await payload
+        .delete({ collection: 'sites', id: site.id, overrideAccess: true })
+        .catch(() => {})
+    }
+  })
 })
