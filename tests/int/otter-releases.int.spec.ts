@@ -172,11 +172,12 @@ const github = (version = '98.2.0') => {
     assets: names.map((name, index) => ({
       name,
       size: files[index].length,
-      browser_download_url: `https://github.com/ruveydac/otserver-otter/releases/download/v${version}/${name}`,
+      browser_download_url: `https://github.com/OTserverOtter/otserver-otter/releases/download/v${version}/${name}`,
     })),
   }
   const fetch = vi.fn(async (url: string) => {
-    if (url.endsWith('/releases/latest')) return new Response(JSON.stringify(metadata))
+    if (url === 'https://api.github.com/repos/OTserverOtter/OTserver-otter/releases/latest')
+      return new Response(JSON.stringify(metadata))
     const index = names.findIndex((name) => url.endsWith(`/${name}`))
     if (index === -1) throw new Error('Unexpected download')
     return new Response(Uint8Array.from(files[index]))
@@ -459,6 +460,12 @@ describe('GitHub Otter release imports', () => {
       if (fence) await renewWorker(payload, fence, true)
     }
     expect(remote.fetch).toHaveBeenCalledTimes(4)
+    for (const asset of remote.metadata.assets) {
+      asset.browser_download_url = asset.browser_download_url.replace(
+        '/otserver-otter/',
+        '/OTserver-otter/',
+      )
+    }
     expect(await executeOtterReleaseSync(payload, { submittedBy: admin.id })).toEqual({
       imported: 0,
       skipped: 3,
@@ -615,7 +622,7 @@ describe('GitHub Otter release imports', () => {
         status: 302,
         headers: {
           location:
-            'https://github.com/ruveydac/otserver-otter/releases/download/v98.2.0/binary?token=do-not-log',
+            'https://github.com/OTserverOtter/OTserver-otter/releases/download/v98.2.0/binary?token=do-not-log',
         },
       }),
     )
@@ -626,7 +633,7 @@ describe('GitHub Otter release imports', () => {
     expect(warning).toHaveBeenCalledWith(
       expect.objectContaining({
         event: 'otter-release.request-failed',
-        url: 'https://github.com/ruveydac/otserver-otter/releases/download/v98.2.0/binary',
+        url: 'https://github.com/OTserverOtter/OTserver-otter/releases/download/v98.2.0/binary',
         status: 503,
       }),
     )
@@ -652,7 +659,7 @@ describe('GitHub Otter release imports', () => {
       new Response(null, {
         status: 302,
         headers: {
-          location: 'https://api.github.com/repos/ruveydac/otserver-otter/releases/latest',
+          location: 'https://api.github.com/repos/OTserverOtter/OTserver-otter/releases/latest',
         },
       }),
     )
@@ -729,7 +736,7 @@ describe('GitHub Otter release imports', () => {
       new Response(null, {
         status: 302,
         headers: {
-          location: 'https://api.github.com/repos/ruveydac/otserver-otter/releases/latest',
+          location: 'https://api.github.com/repos/OTserverOtter/OTserver-otter/releases/latest',
         },
       }),
     )

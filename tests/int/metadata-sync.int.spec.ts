@@ -22,6 +22,8 @@ const blob = (content: Buffer) =>
   createHash('sha1').update(`blob ${content.length}\0`).update(content).digest('hex')
 
 const mockGitHub = (commitSHA: string, corrupt = false) => {
+  const api = 'https://api.github.com/repos/OTserverOtter/OTserver-metadata'
+  const raw = 'https://raw.githubusercontent.com/OTserverOtter/OTserver-metadata'
   const treeSHA = 'b'.repeat(40)
   const manufacturers = structuredClone(catalog.manufacturers)
   manufacturers[0]!.data.description = `Automatic updater test ${randomUUID()}`
@@ -33,9 +35,9 @@ const mockGitHub = (commitSHA: string, corrupt = false) => {
     { path: 'data/ot-devices-test.json', content: Buffer.from(JSON.stringify(catalog.devices)) },
   ]
   const fetchMock = vi.fn(async (input: string) => {
-    if (input.endsWith('/commits/main'))
+    if (input === `${api}/commits/main`)
       return new Response(JSON.stringify({ sha: commitSHA, commit: { tree: { sha: treeSHA } } }))
-    if (input.endsWith(`/git/trees/${treeSHA}?recursive=1`))
+    if (input === `${api}/git/trees/${treeSHA}?recursive=1`)
       return new Response(
         JSON.stringify({
           truncated: false,
@@ -47,7 +49,7 @@ const mockGitHub = (commitSHA: string, corrupt = false) => {
           })),
         }),
       )
-    const file = files.find(({ path }) => input.endsWith(`/${commitSHA}/${path}`))
+    const file = files.find(({ path }) => input === `${raw}/${commitSHA}/${path}`)
     if (file) return new Response(file.content)
     throw new Error('Unexpected GitHub request')
   })

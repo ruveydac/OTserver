@@ -298,7 +298,7 @@ The scanner-source fallback is low quality. User-entered import overrides are hu
   sizes to 512 MiB; reject archive links, paths, extra members, and corrupt signatures.
   Administrator-triggered and opt-in daily GitHub imports use `otter-release-sync-v1` on the fenced
   maintenance worker, independently of weekly vulnerability maintenance. Import the latest stable
-  `ruveydac/otserver-otter` release for all three supported targets, preserve existing immutable
+  `OTserverOtter/OTserver-otter` release for all three supported targets, preserve existing immutable
   releases, and retry missing platforms after partial failure. The application settings document
   serializes enqueue requests and protects server-owned sync status. Recheck manual submitter
   permissions and the daily setting at execution. Importing releases never assigns scanner updates.
@@ -574,7 +574,7 @@ the first account receives the protected Admin role.
 
 ### Deployment and worker configuration
 
-- Prebuilt images are published as `ghcr.io/ruveydac/otserver:latest`, `X.Y.Z`, and `X.Y`. Use an exact
+- Prebuilt images are published as `ghcr.io/otserverotter/otserver:latest`, `X.Y.Z`, and `X.Y`. Use an exact
   version tag for pinned deployments. The repository Compose file builds `otserver:local`.
 - Standalone mode runs the web application and both fenced queues. To use separate workers, set
   `OTSERVER_WORKER_MODE=external`, run `docker compose --profile workers up -d`, and enable queued

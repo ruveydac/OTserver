@@ -13,7 +13,8 @@ import {
 
 export const OTTER_RELEASE_SYNC_TASK = 'otter-release-sync-v1'
 export const OTTER_RELEASE_SYNC_INTERVAL_MS = 86_400_000
-const repository = 'https://github.com/ruveydac/otserver-otter'
+const repository = 'https://github.com/OTserverOtter/OTserver-otter'
+const downloadRepository = 'https://github.com/OTserverOtter/otserver-otter'
 const assets = [
   { name: 'otserver-otter-linux-x86_64.tar.gz', target: 'x86_64-unknown-linux-gnu' },
   { name: 'otserver-otter-linux-aarch64.tar.gz', target: 'aarch64-unknown-linux-gnu' },
@@ -260,7 +261,7 @@ const download = async (
 
 const latestRelease = async (logger: Payload['logger']) => {
   const metadata = await download(
-    'https://api.github.com/repos/ruveydac/otserver-otter/releases/latest',
+    'https://api.github.com/repos/OTserverOtter/OTserver-otter/releases/latest',
     1024 * 1024,
     logger,
   )
@@ -288,10 +289,11 @@ const latestRelease = async (logger: Payload['logger']) => {
   const selected = assets.map((expected) => {
     const matches = release.assets.filter((asset) => asset && asset.name === expected.name)
     const asset = matches[0]
-    const url = `${repository}/releases/download/${encodeURIComponent(release.tag_name)}/${expected.name}`
+    const path = `/releases/download/${encodeURIComponent(release.tag_name)}/${expected.name}`
+    const url = asset?.browser_download_url
     if (
       matches.length !== 1 ||
-      asset.browser_download_url !== url ||
+      (url !== `${downloadRepository}${path}` && url !== `${repository}${path}`) ||
       !Number.isSafeInteger(asset.size) ||
       asset.size <= 0 ||
       asset.size > MAX_OTTER_RELEASE_SIZE

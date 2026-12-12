@@ -9,8 +9,8 @@ import { MAX_METADATA_BYTES, applyMetadataFilesInTransaction } from './import'
 
 export const METADATA_SYNC_TASK = 'device-metadata-sync-v1'
 export const METADATA_SYNC_INTERVAL_MS = 86_400_000
-const repository = 'https://api.github.com/repos/ruveydac/OTserver-metadata'
-const rawRepository = 'https://raw.githubusercontent.com/ruveydac/OTserver-metadata'
+const repository = 'https://api.github.com/repos/OTserverOtter/OTserver-metadata'
+const rawRepository = 'https://raw.githubusercontent.com/OTserverOtter/OTserver-metadata'
 const maxGitHubResponse = 1024 * 1024
 const metadataPath = /^data\/ot-(?:manufacturers|devices)(?:-[a-z0-9-]+)?\.json$/
 

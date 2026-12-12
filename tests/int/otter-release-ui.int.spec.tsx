@@ -108,7 +108,7 @@ describe('Otter release import controls', () => {
     expect(container.textContent).toContain('Last successful import: v0.14.1')
     expect(mocks.router.refresh).toHaveBeenCalled()
     expect(container.querySelector('a')?.href).toBe(
-      'https://github.com/ruveydac/otserver-otter/releases',
+      'https://github.com/OTserverOtter/OTserver-otter/releases',
     )
   })
 
