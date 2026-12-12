@@ -83,8 +83,8 @@ export default function OtterReleaseActions() {
     <Gutter className="vulnerability-feed-actions">
       <p>
         Import the latest stable release from{' '}
-        <a href="https://github.com/ruveydac/otserver-otter/releases">Otter on GitHub</a> for Linux
-        x86_64, Linux ARM64, and Windows. Scanner updates are assigned separately.
+        <a href="https://github.com/OTserverOtter/OTserver-otter/releases">Otter on GitHub</a> for
+        Linux x86_64, Linux ARM64, and Windows. Scanner updates are assigned separately.
       </p>
       <div className="vulnerability-feed-actions__buttons">
         <Button
