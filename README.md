@@ -25,6 +25,10 @@ OTserver helps you keep track of industrial devices, where they are installed, a
 change over time. Add assets manually or import discovery results from
 [OTserver Otter](https://github.com/OTserverOtter/OTserver-otter), Siemens PRONETA, or Nmap.
 
+> [!CAUTION]
+> **Docker users: update your Compose file.** Set the `otserver` service’s `image:` to `ghcr.io/otserverotter/otserver:latest` or pin the new release tag. Back up your database and uploads, then run `docker compose pull otserver` and `docker compose up -d --no-deps otserver`.
+
+
 ![OTserver asset management dashboard](public/asset-details.webp)
 
 ## What you can do
