@@ -13,8 +13,8 @@ rule, command, contract, or architectural boundary.
 
 ## Project Summary
 
-OTserver is an OT asset-management application built with Payload CMS 3.90.1, Next.js 16.3.4,
-React 19.2.6, Node 22, pnpm 10, and MongoDB 8. It manages assets, hierarchical sites, scoped user roles, imports, observations, topology,
+OTserver is an OT asset-management application built with Payload CMS 3.96.0, Next.js 16.4.6,
+React 19.2.9, Node 22.23.5, pnpm 10, and MongoDB 8. It manages assets, hierarchical sites, scoped user roles, imports, observations, topology,
 custom asset fields, and an immutable audit trail. Its product domain is `otserver.org`.
 
 OTserver integrates with OTserver Otter, a separate AGPL Rust discovery tool that exports
@@ -564,7 +564,7 @@ read, suggests fields from `assetSearchFields`, and submits the same `search` to
 
 ## Local Setup and Checks
 
-Requirements: Node.js 22, pnpm 10, and a MongoDB 8 replica set. Copy `.env.example` to `.env` and use
+Requirements: Node.js 22.23.5 or newer in the 22.x series, pnpm 10, and a MongoDB 8 replica set. Copy `.env.example` to `.env` and use
 a long random `OTSERVER_SECRET`. `docker compose up` provides the standalone OTserver and MongoDB;
 the optional `workers` profile is only for separate high-throughput workers.
 

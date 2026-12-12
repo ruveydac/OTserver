@@ -180,7 +180,7 @@ requires Otter 0.17.0 or newer.
 
 ## Development and technical guidance
 
-Local development requires Node.js 22, pnpm 10, and a MongoDB 8 replica set:
+Local development requires Node.js 22.23.5 or newer in the 22.x series, pnpm 10, and a MongoDB 8 replica set:
 
 ```bash
 cp .env.example .env
